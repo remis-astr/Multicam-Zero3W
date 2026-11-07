@@ -14,8 +14,6 @@ const elWbBlueInput      = document.getElementById('wb-blue-input');
 const elContrastInput    = document.getElementById('contrast-input');
 const elSharpnessInput   = document.getElementById('sharpness-input');
 const elSaturationInput  = document.getElementById('saturation-input');
-const elBrightnessInput  = document.getElementById('brightness-input');
-const elWbAutoInput      = document.getElementById('wb-auto-input');
 const elToneCurveSelect  = document.getElementById('tone-curve-select');
 const elSkyLevelRow      = document.getElementById('sky-level-row');
 const elSkyLevelInput    = document.getElementById('sky-level-input');
@@ -23,6 +21,8 @@ const elSkyLevelVal      = document.getElementById('sky-level-val');
 const elSkyPctRow        = document.getElementById('sky-pct-row');
 const elSkyPctInput      = document.getElementById('sky-pct-input');
 const elSkyPctVal        = document.getElementById('sky-pct-val');
+const elBrightnessInput  = document.getElementById('brightness-input');
+const elWbAutoInput      = document.getElementById('wb-auto-input');
 const elResSelect        = document.getElementById('res-select');
 const elCameraErrorBanner = document.getElementById('camera-error-banner');
 const elReconnect   = document.getElementById('btn-reconnect');
@@ -36,12 +36,12 @@ function setControls(enabled) {
   elExpoInput.disabled       = !enabled;
   elWbAutoInput.disabled     = !enabled;
   updateWbInputs();
-  elToneCurveSelect.disabled = !enabled;
-  elSkyLevelInput.disabled = !enabled;
-  elSkyPctInput.disabled = !enabled;
   elContrastInput.disabled   = !enabled;
   elSharpnessInput.disabled  = !enabled;
   elSaturationInput.disabled = !enabled;
+  elToneCurveSelect.disabled = !enabled;
+  elSkyLevelInput.disabled = !enabled;
+  elSkyPctInput.disabled = !enabled;
   elBrightnessInput.disabled = !enabled;
   elResSelect.disabled       = !enabled;
   if (document.getElementById('btn-tl-start'))
@@ -631,6 +631,9 @@ elBtnShutdown.addEventListener('click', () => sysAction('shutdown', 'Arrêt'));
 const elSensorSelect    = document.getElementById('sensor-select');
 const elBtnSensorApply  = document.getElementById('btn-sensor-apply');
 const elSensorStatus    = document.getElementById('sensor-status');
+
+const elSensorCurrent   = document.getElementById('sensor-current');
+const elOrientBox       = document.getElementById('orientation-box');
 const elOrientSelect    = document.getElementById('orientation-select');
 const elOrientStatus    = document.getElementById('orientation-status');
 
@@ -638,16 +641,19 @@ async function _sensorRefresh() {
   try {
     const r = await fetch('/system/sensor');
     const j = await r.json();
-    if (!j.ok) return;
-    if (elSensorSelect.options.length === 0) {
-      j.sensors.forEach(s => {
-        const o = document.createElement('option');
-        o.value = o.textContent = s;
-        elSensorSelect.appendChild(o);
-      });
-    }
-    elSensorSelect.value = j.sensor;
-    elOrientSelect.disabled = j.orientation == null;
+    if (!j.ok) { elSensorCurrent.textContent = `Capteur : ${j.detail || 'état indisponible'}`; return; }
+    const label = s => (j.labels && j.labels[s]) || s;
+    elSensorSelect.innerHTML = '';
+    j.sensors.forEach(s => {
+      const o = document.createElement('option');
+      o.value = s;
+      o.textContent = label(s);
+      elSensorSelect.appendChild(o);
+    });
+    elSensorSelect.value = j.overlay || j.sensor || '';
+    elSensorCurrent.textContent = `En service : ${j.sensor ? label(j.sensor) : 'aucun capteur détecté'}`
+      + (j.overlay && j.overlay !== j.sensor ? ` — overlay actif : ${label(j.overlay)}` : '');
+    elOrientBox.hidden = j.orientation == null;
     if (j.orientation != null) elOrientSelect.value = String(j.orientation);
   } catch (_) {}
 }
@@ -676,12 +682,13 @@ elOrientSelect.addEventListener('change', async () => {
 
 elBtnSensorApply.addEventListener('click', async () => {
   const sensor = elSensorSelect.value;
+  const name = elSensorSelect.selectedOptions[0]?.textContent || sensor;
   if (!confirm(
-    `Confirmer le passage au capteur ${sensor} ?\n` +
-    `Le Pi0 va redémarrer. Assure-toi d'avoir déjà branché physiquement ce capteur.`
+    `Passer au capteur ${name} ?\n` +
+    `La carte va redémarrer. Le capteur choisi doit déjà être branché.`
   )) return;
   elBtnSensorApply.disabled = true;
-  elSensorStatus.textContent = 'Application en cours…';
+  elSensorStatus.textContent = 'Changement en cours…';
   try {
     const r = await fetch('/system/sensor', {
       method: 'POST',
@@ -690,7 +697,7 @@ elBtnSensorApply.addEventListener('click', async () => {
     });
     const j = await r.json();
     elSensorStatus.textContent = j.ok
-      ? `Capteur ${j.sensor} appliqué — redémarrage en cours.`
+      ? `${name} choisi — redémarrage en cours.`
       : `Erreur : ${j.detail}`;
     if (!j.ok) elBtnSensorApply.disabled = false;
   } catch (e) {
@@ -720,15 +727,159 @@ elTlAutoGain.addEventListener('change', () => {
   elTlAutoGainOpts.classList.toggle('hidden', !elTlAutoGain.checked);
 });
 
+// « Mesurer » : luminosité d'une pose avec les réglages actuels, dans l'échelle
+// de la cible (RAW linéaire ramené sur 8 bits pour les FITS), puis « Utiliser »
+const elTlAgMeasure = document.getElementById('tl-ag-measure');
+const elTlAgResult  = document.getElementById('tl-ag-result');
+const elTlAgUse     = document.getElementById('tl-ag-use');
+let tlAgMeasured = null;
+elTlAgMeasure.addEventListener('click', async () => {
+  elTlAgMeasure.disabled = true;
+  elTlAgUse.classList.add('hidden');
+  elTlAgResult.textContent = 'mesure…';
+  try {
+    const r = await fetch('/timelapse/auto_gain/measure?mode=' + encodeURIComponent(elTlMode.value));
+    const j = await r.json();
+    if (!r.ok || j.error) throw new Error(j.error || r.status);
+    tlAgMeasured = Math.max(1, Math.round(j.lum));
+    elTlAgResult.textContent = `actuelle : ${j.lum} (gain ×${j.gain}, pose ${j.exposure_ms} ms)`;
+    elTlAgUse.classList.remove('hidden');
+  } catch (e) {
+    elTlAgResult.textContent = 'échec : ' + e.message;
+  } finally {
+    elTlAgMeasure.disabled = false;
+  }
+});
+elTlAgUse.addEventListener('click', () => {
+  if (tlAgMeasured != null) elTlAgTarget.value = tlAgMeasured;
+});
+
 let tlPreviewTimer = null;
 
+// Options allsky : cochées comme la dernière fois ; débruitage grisé sans NPU/modèle
+for (const id of ['tl-allsky-video', 'tl-allsky-denoise', 'tl-allsky-streaks', 'tl-allsky-events']) {
+  try { document.getElementById(id).checked = localStorage.getItem(id) === '1'; } catch {}
+}
+// « Événements seulement » : détection des traînées forcée, choix des types affiché
+{
+  const ev = document.getElementById('tl-allsky-events');
+  const st = document.getElementById('tl-allsky-streaks');
+  const sync = () => {
+    document.getElementById('tl-events-kinds').classList.toggle('hidden', !ev.checked);
+    if (ev.checked) st.checked = true;
+  };
+  ev.addEventListener('change', sync);
+  // débruitage temporel : il protège les traînées repérées par la détection ;
+  // sans elle, un satellite est fondu sur 5 poses (« soucoupe »)
+  const dn = document.getElementById('tl-allsky-denoise');
+  dn.addEventListener('change', () => { if (dn.checked) st.checked = true; });
+  st.addEventListener('change', () => { if (!st.checked) { ev.checked = false; dn.checked = false; sync(); } });
+  if (dn.checked) st.checked = true;
+  sync();
+}
+fetch('/allsky/capabilities').then(r => r.json()).then(c => {
+  const el = document.getElementById('tl-allsky-denoise');
+  if (!c.npu_denoise) { el.checked = false; el.disabled = true; el.title = 'NPU ou modèle absent'; }
+  if (!c.engine) for (const id of ['tl-allsky-video', 'tl-allsky-denoise']) document.getElementById(id).disabled = true;
+}).catch(() => {});
+
+// Options vidéo : mémorisées, envoyées au départ, à « Refaire la vidéo » et à « Rejouer »
+const _VIDEO_OPTS = [['tl-video-fps', 'video_fps'], ['tl-video-crf', 'video_crf'], ['tl-video-codec', 'video_codec'],
+                     ['tl-video-trail', 'trail'], ['tl-video-stamp', 'video_stamp'], ['tl-video-slow', 'video_slow']];
+for (const [id] of _VIDEO_OPTS) {
+  const el = document.getElementById(id);
+  try { const v = localStorage.getItem(id); if (v !== null) el.value = v; } catch {}
+  el.addEventListener('change', () => { try { localStorage.setItem(id, el.value); } catch {} });
+}
+function _videoOpts() {
+  const o = {};
+  for (const [id, key] of _VIDEO_OPTS) {
+    const v = document.getElementById(id).value;
+    if (key === 'trail') {
+      // « rem:0.85 » / « ema:0.4 » / « none »
+      const [kind, x] = v.split(':');
+      o.video_ema = kind === 'ema' ? parseFloat(x) : 1;
+      o.video_rem = kind === 'rem' ? parseFloat(x) : 0;
+    } else o[key] = key === 'video_codec' ? v : parseInt(v, 10);
+  }
+  return o;
+}
+
+const _KIND_ICON = { 'satellite': '🛰', 'météore': '☄', 'avion': '✈' };
+function _allskyLine(s) {
+  const parts = [];
+  if (s.has_video && s.video !== 'running' && s.video !== 'queued')
+    parts.push(`<a class="tl-video-link" href="/timelapse/sessions/${s.session_id}/video.mp4" target="_blank">▶ Vidéo</a>` +
+      (s.video_opts ? ` (${s.video_opts.fps} i/s, ${{23: 'standard', 18: 'haute', 14: 'maximale'}[s.video_opts.crf] || 'CRF ' + s.video_opts.crf}, ${s.video_opts.codec === 'h265' ? 'H.265' : 'H.264'}` +
+       (s.video_opts.ema && s.video_opts.ema < 1 ? `, EMA α ${s.video_opts.ema}` : '') +
+       (s.video_opts.rem > 0 ? `, rémanence ${s.video_opts.rem}` : '') + ')' : ''));
+  else if (s.video === 'running') {
+    const [k, n] = (s.denoise_progress || '').split('/');
+    parts.push(k && k !== n ? `Vidéo : traitement des poses ${s.denoise_progress}…` : 'Vidéo : montage en cours…');
+  }
+  else if (s.video === 'queued') parts.push('Vidéo : en attente');
+  else if (s.video === 'error') parts.push('Vidéo : erreur');
+  const c = s.streak_counts || {};
+  const n = Object.values(c).reduce((a, b) => a + b, 0);
+  const rejected = [s.fixed_streaks ? `${s.fixed_streaks} au même endroit (objet fixe)` : '',
+                    s.excluded_streaks ? `${s.excluded_streaks} dans la zone d'exclusion` : '']
+    .filter(Boolean).join(', ');
+  if (n) parts.push(`<button class="tl-streaks-btn" data-sid="${s.session_id}"` +
+    (rejected ? ` title="Non retenues : ${rejected}"` : '') + `>Traînées : ` +
+    Object.entries(c).map(([k, v]) => `${_KIND_ICON[k] || ''}${v}`).join(' ') + '</button>');
+  const replaying = s.replay && s.replay !== 'done' && s.replay !== 'error';
+  if (replaying) parts.push(`Rejeu : traînées ${s.replay}…`);
+  else if (s.replay === 'error') parts.push('Rejeu : erreur');
+  if (s.frame_count > 0 && s.video !== 'running' && s.video !== 'queued' && !replaying) {
+    parts.push(`<button class="tl-mkvideo-btn" data-sid="${s.session_id}">${s.has_video ? 'Refaire' : 'Monter'} la vidéo</button>`);
+    parts.push(`<button class="tl-replay-btn" data-sid="${s.session_id}" title="Détection des traînées refaite sur les images enregistrées (détecteur actuel), puis vidéo">Rejouer (traînées + vidéo)</button>`);
+  }
+  return parts.length ? `<div class="gallery-info-meta tl-allsky">${parts.join(' &bull; ')}</div>` : '';
+}
+
+async function _toggleStreaks(card, sid) {
+  let box = card.querySelector('.tl-streaks');
+  if (box) { box.remove(); return; }
+  box = document.createElement('div');
+  box.className = 'tl-streaks';
+  box.style.cssText = 'display:flex;flex-wrap:wrap;gap:4px;margin-top:6px;width:100%;';
+  box.addEventListener('click', e => e.stopPropagation());
+  const list = await (await fetch(`/timelapse/sessions/${sid}/streaks`)).json();
+  // les plus brillantes d'abord : les vrais objets avant le bruit
+  list.sort((a, b) => (b.brightness || 0) - (a.brightness || 0));
+  for (const st of list.slice(0, 200)) {
+    const fig = document.createElement('figure');
+    fig.style.cssText = 'margin:0;font-size:11px;text-align:center;';
+    fig.innerHTML = `<img src="/timelapse/sessions/${sid}/streaks/${st.crop}" width="96" height="96" alt="" loading="lazy" ` +
+      `title="image ${st.frame}, ${st.length} px, profil ${st.profile_cv}, trous ${st.gaps}">` +
+      `<figcaption>${_KIND_ICON[st.kind] || ''} n°${st.frame}</figcaption>`;
+    box.appendChild(fig);
+  }
+  card.appendChild(box);
+}
+
 elBtnTlStart.addEventListener('click', () => {
-  const msg = { cmd: 'start_timelapse', mode: elTlMode.value, end_time: elTlEndTime.value };
+  const msg = { cmd: 'start_timelapse', mode: elTlMode.value, end_time: elTlEndTime.value, ..._videoOpts() };
   const intervalS = parseFloat(elTlInterval.value) || 0;
   if (intervalS > 0) msg.interval_s = intervalS;
+  for (const [id, key] of [['tl-allsky-video', 'allsky_video'],
+                           ['tl-allsky-denoise', 'allsky_denoise'],
+                           ['tl-allsky-streaks', 'allsky_streaks'],
+                           ['tl-allsky-events', 'allsky_events_only']]) {
+    const el = document.getElementById(id);
+    if (el.checked && !el.disabled) msg[key] = true;
+    try { localStorage.setItem(id, el.checked ? '1' : '0'); } catch {}
+  }
+  if (msg.allsky_events_only) {
+    msg.allsky_event_kinds = [...document.querySelectorAll('.tl-event-kind:checked')].map(e => e.value);
+    if (!msg.allsky_event_kinds.length) {
+      elTlStatus.textContent = 'Choisir au moins un type d\'événement';
+      return;
+    }
+  }
   if (elTlAutoGain.checked) {
     msg.auto_gain        = true;
-    msg.auto_gain_target = parseFloat(elTlAgTarget.value) || 80;
+    msg.auto_gain_target = parseFloat(elTlAgTarget.value) || 30;
     msg.auto_gain_max    = parseFloat(elTlAgMax.value)    || 16;
   }
   send(msg);
@@ -748,10 +899,10 @@ function _tlSetRunning(running) {
   elContrastInput.disabled   = running;
   elSharpnessInput.disabled  = running;
   elSaturationInput.disabled = running;
-  elBrightnessInput.disabled = running;
   elToneCurveSelect.disabled = running;
   elSkyLevelInput.disabled = running;
   elSkyPctInput.disabled = running;
+  elBrightnessInput.disabled = running;
   if (running) {
     elTlPreviewBox.classList.remove('hidden');
     _startTlPreview();
@@ -830,6 +981,13 @@ function _modeLabel(m) {
   return m === 'isp_jpeg' ? 'JPEG' : m === 'isp_png' ? 'PNG' : m === 'raw_fits' ? 'FITS' : m;
 }
 
+let _galleryTimer = null;
+// Mise à jour pendant un montage : la galerie est reconstruite entièrement,
+// ce qui fermerait les vignettes de détection ouvertes : on attend leur fermeture.
+function _galleryTick() {
+  if (document.querySelector('.tl-streaks')) _galleryTimer = setTimeout(_galleryTick, 3000);
+  else _loadGallery();
+}
 async function _loadGallery() {
   try {
     const [resp, diskResp] = await Promise.all([
@@ -866,11 +1024,45 @@ async function _loadGallery() {
             ${_modeLabel(s.mode)} &bull; ${s.frame_count} images &bull; ${s.size_mb} Mo<br>
             Debut : ${_fmtDate(s.started_at)} &bull; Fin prog. : ${s.end_time || '—'}
           </div>
+          ${_allskyLine(s)}
         </div>
         <button class="gallery-del" data-sid="${s.session_id}" title="Supprimer">&#10005;</button>
       `;
       elGalleryList.appendChild(card);
     });
+
+    // Allsky : ces éléments n'ouvrent pas la visionneuse de la carte
+    elGalleryList.querySelectorAll('.tl-video-link').forEach(a =>
+      a.addEventListener('click', e => e.stopPropagation()));
+    elGalleryList.querySelectorAll('.tl-streaks-btn').forEach(btn =>
+      btn.addEventListener('click', e => { e.stopPropagation(); _toggleStreaks(btn.closest('.gallery-card'), btn.dataset.sid); }));
+    elGalleryList.querySelectorAll('.tl-mkvideo-btn').forEach(btn =>
+      btn.addEventListener('click', async e => {
+        e.stopPropagation();
+        const denoise = document.getElementById('tl-allsky-denoise');
+        btn.disabled = true;
+        await fetch(`/timelapse/sessions/${btn.dataset.sid}/video`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ denoise: denoise.checked && !denoise.disabled, ..._videoOpts() }) });
+        _loadGallery();
+      }));
+
+    elGalleryList.querySelectorAll('.tl-replay-btn').forEach(btn =>
+      btn.addEventListener('click', async e => {
+        e.stopPropagation();
+        const denoise = document.getElementById('tl-allsky-denoise');
+        btn.disabled = true;
+        const r = await fetch(`/timelapse/sessions/${btn.dataset.sid}/replay`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ denoise: denoise.checked && !denoise.disabled, ..._videoOpts() }) });
+        if (!r.ok) alert((await r.json()).error || 'Rejeu impossible');
+        _loadGallery();
+      }));
+    // rejeu, débruitage ou montage en cours : la galerie se met à jour seule
+    clearTimeout(_galleryTimer);
+    if (sessions.some(s => (s.replay && s.replay !== 'done' && s.replay !== 'error')
+                           || s.video === 'running' || s.video === 'queued'))
+      _galleryTimer = setTimeout(_galleryTick, 3000);
 
     elGalleryList.querySelectorAll('.gallery-del').forEach(btn => {
       btn.addEventListener('click', async () => {

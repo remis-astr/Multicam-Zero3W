@@ -193,6 +193,10 @@ class CameraController:
         # Numéros d'image croissants d'une ouverture à l'autre
         self._seq_base = 0
         self._restarting = False
+        # gain changé sans attente (set_gain_live) : images avant _live_seq
+        # étiquetées avec _live_prev_gain
+        self._live_seq = 0
+        self._live_prev_gain = 0.0
         # Appelées par le fil de capture pour chaque image produite — voir
         # add_frame_callback.
         self._frame_callbacks: list = []
@@ -377,6 +381,8 @@ class CameraController:
                     frame.exposure_us, frame.gain = self._sensor_exp_us, self._sensor_gain
                 else:
                     frame.exposure_us, frame.gain = self._prev_exp_us, self._prev_gain
+                if frame.sequence < self._live_seq:
+                    frame.gain = self._live_prev_gain
                 self._frame = frame
                 self._cond.notify_all()
             if self._frame_callbacks and frame.array is not None:
@@ -432,10 +438,7 @@ class CameraController:
         lines = max(1, round(exposure_us / self._line_us))
         vblank = max(vmin, min(vmax, lines + _EXPOSURE_MARGIN - height))
         lines = min(lines, vblank + height - _EXPOSURE_MARGIN)
-        hcg = self._has_gain_cg and gain >= _HCG_FROM
-        reg_gain = gain / _HCG_FACTOR if hcg else gain
-        code = round(20 * math.log10(max(1.0, reg_gain)) / _GAIN_STEP_DB)
-        code = max(0, min(self._gain_code_max or 0, code))
+        code, hcg, real_gain = self._gain_code(gain)
         # allonger l'image avant la pose (sa borne suit VBLANK), la raccourcir après
         order = ((V4L2_CID_VBLANK, vblank), (V4L2_CID_EXPOSURE, lines))
         if vblank < self._vblank:
@@ -443,18 +446,49 @@ class CameraController:
         for cid, value in order:
             cam.set_ctrl(cid, value)
         self._vblank = vblank
-        if self._has_gain_cg:
-            cam.set_ctrl(V4L2_CID_IMX290_GAIN_CG, code | (_GAIN_CG_HCG if hcg else 0))
-        else:
-            cam.set_ctrl(V4L2_CID_ANALOGUE_GAIN, code)
-        self.hcg_active = hcg
+        self._set_gain_ctrl(cam, code, hcg)
         real_exp = int(lines * self._line_us)
-        real_gain = 10 ** (code * _GAIN_STEP_DB / 20) * (_HCG_FACTOR if hcg else 1.0)
         with self._cond:
             last = self._frame.sequence if self._frame else self._seq_base - 1
             self._prev_exp_us, self._prev_gain = self._sensor_exp_us, self._sensor_gain
             self._sensor_exp_us, self._sensor_gain = real_exp, real_gain
             self._settle_seq = last + 1 + _SETTLE_FRAMES
+
+    def _gain_code(self, gain: float) -> tuple[int, bool, float]:
+        """Gain effectif -> (registre, HCG, gain effectif obtenu)."""
+        hcg = self._has_gain_cg and gain >= _HCG_FROM
+        reg_gain = gain / _HCG_FACTOR if hcg else gain
+        code = round(20 * math.log10(max(1.0, reg_gain)) / _GAIN_STEP_DB)
+        code = max(0, min(self._gain_code_max or 0, code))
+        return code, hcg, 10 ** (code * _GAIN_STEP_DB / 20) * (_HCG_FACTOR if hcg else 1.0)
+
+    def _set_gain_ctrl(self, cam: V4L2Camera, code: int, hcg: bool) -> None:
+        if self._has_gain_cg:
+            cam.set_ctrl(V4L2_CID_IMX290_GAIN_CG, code | (_GAIN_CG_HCG if hcg else 0))
+        else:
+            cam.set_ctrl(V4L2_CID_ANALOGUE_GAIN, code)
+        self.hcg_active = hcg
+
+    def set_gain_live(self, gain: float) -> float:
+        """Gain automatique des timelapses (repris de Multicam A7S) : gain
+        écrit sur le capteur sans que les captures attendent qu'il
+        s'applique ; le capteur le prend _SETTLE_FRAMES images plus tard, et
+        d'ici là les images gardent l'étiquette (et le GAIN des FITS) de
+        l'ancien gain. Ni self.gain ni l'état enregistré ne changent."""
+        clamped = max(1.0, min(self.gain_max, gain))
+        with self._lock:
+            cam = self._cam
+            if cam is None:
+                return clamped
+            code, hcg, real = self._gain_code(clamped)
+            self._set_gain_ctrl(cam, code, hcg)
+            self._req_gain = clamped
+            with self._cond:
+                last = self._frame.sequence if self._frame else self._seq_base - 1
+                self._live_prev_gain = self._sensor_gain
+                self._sensor_gain = real
+                self._live_seq = last + 1 + _SETTLE_FRAMES
+        return clamped
 
     def _restart_locked(self, exposure_us: int, gain: float) -> None:
         """Coupe la pose en cours (arrêt du flux) et repart avec ces
@@ -621,6 +655,13 @@ class CameraController:
             "full_mode": min((m for m in self.profile.raw_modes if m.analog == zone.array),
                              key=lambda m: m.size[0] * m.size[1]).name,
         }
+
+    def hcg_status(self) -> dict[str, Any] | None:
+        """Gain de conversion (pastille LCG/HCG des pages, gain_badge.js) ;
+        None si le driver n'a pas la bascule."""
+        if not self._has_gain_cg:
+            return None
+        return {"threshold": _HCG_FROM, "active": self.hcg_active}
 
     def reset_mode_to_default(self) -> None:
         """Revenir (caméra fermée) au mode par défaut, persisté pour le
@@ -915,10 +956,17 @@ class CameraController:
                 self._write_controls(self.exposure_us, self.gain)
         return self._apply_width_crop(frame.array)
 
-    def capture_frame(self) -> Any:
-        """Image couleur (BGR 8 bits) pleine résolution du mode courant."""
+    def capture_frame(self, fix_rows: bool = False) -> Any:
+        """Image couleur (BGR 8 bits) pleine résolution du mode courant.
+        fix_rows : bandes de lignes retirées du RAW avant développement
+        (allsky.rowfix, IMX678 seulement)."""
         frame = self._next_frame()
-        return self._develop(self._apply_width_crop(frame.array))
+        raw = self._apply_width_crop(frame.array)
+        if fix_rows:
+            from minicam.allsky import rowfix
+            raw = rowfix.correct_u16(raw)
+            np.minimum(raw, (1 << self.raw_bits) - 1, out=raw)
+        return self._develop(raw)
 
     def capture_preview(self) -> Any:
         """Image couleur de l'aperçu, en demi-résolution (sans dématriçage)."""

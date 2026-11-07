@@ -5,10 +5,11 @@ set -e
 cd "$(dirname "$0")/.."
 DEBIAN_FRONTEND=noninteractive apt-get install -y -q \
     python3-numpy python3-opencv python3-fastapi python3-uvicorn \
-    python3-websockets python3-multipart libzstd1
+    python3-websockets python3-multipart libzstd1 ffmpeg python3-pil
 mkdir -p /opt/minicam
 rm -rf /opt/minicam/src /opt/minicam/web
-cp -r opt/minicam/src opt/minicam/web /opt/minicam/
+rm -rf /opt/minicam/allsky
+cp -r opt/minicam/src opt/minicam/web opt/minicam/allsky /opt/minicam/
 find /opt/minicam -name __pycache__ -prune -exec rm -rf {} +
 mkdir -p /etc/minicam
 [ -f /etc/minicam/config.toml ] || cp zero3w/config.toml /etc/minicam/config.toml

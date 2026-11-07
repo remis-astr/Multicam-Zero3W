@@ -63,7 +63,7 @@ try { if (localStorage.getItem('minicam.theme') === 'night') document.documentEl
     </details>
 
     <details class="section" open>
-      <summary>Image (rendu logiciel)</summary>
+      <summary>Image (ISP)</summary>
       <div class="section-body">
         <div class="field check">
           <label for="wb-auto-input" title="Égalise les moyennes rouge, vert et bleu de l'image (gray world). N'agit que sur l'aperçu et les photos JPEG/PNG, jamais sur le RAW.">Balance des blancs auto</label>
@@ -188,12 +188,96 @@ try { if (localStorage.getItem('minicam.theme') === 'night') document.documentEl
         <div id="tl-auto-gain-opts" class="hidden" style="display:flex;flex-direction:column;gap:8px;">
           <div class="field">
             <label for="tl-ag-target">Luminosité cible <span class="hint">0 – 255</span></label>
-            <input type="number" id="tl-ag-target" class="value-input" min="10" max="200" step="5" value="80">
+            <input type="number" id="tl-ag-target" class="value-input" min="1" max="200" step="1" value="30"
+                   title="Moyenne de toute l'image en RAW linéaire (noir compris), ramenée sur 0–255 : bien plus sombre que l'aperçu étiré. La nuit, un ciel correct donne environ 20–35.">
+          </div>
+          <div class="field" style="flex-wrap:wrap;gap:6px;">
+            <button id="tl-ag-measure" class="btn-small" type="button"
+                    title="Une pose avec les réglages actuels (pose, gain) : sa luminosité dans l'échelle de la cible">Mesurer</button>
+            <span id="tl-ag-result" class="hint"></span>
+            <button id="tl-ag-use" class="btn-small hidden" type="button" title="Reprendre cette valeur comme cible">Utiliser</button>
           </div>
           <div class="field">
             <label for="tl-ag-max">Gain max <span class="hint">1 – 64</span></label>
             <input type="number" id="tl-ag-max" class="value-input" min="1" max="64" step="0.5" value="16">
           </div>
+        </div>
+        <div class="group-title">Traitement allsky (sur la carte)</div>
+        <div class="field check">
+          <label for="tl-allsky-video" title="À la fin de la séquence, la carte monte la vidéo avec le moteur d'AllskyStudio (même rendu que sur le PC : étirement, couleurs, pixels chauds), en tâche de fond.">Vidéo MP4 en fin de séquence</label>
+          <input type="checkbox" id="tl-allsky-video">
+        </div>
+        <div class="field check">
+          <label for="tl-allsky-denoise" title="Débruitage par le NPU avant le montage. Séquences FITS : débruitage temporel sur 5 poses (bruit du fond ÷5, traînées gardées et légèrement accentuées, ~0,3 s par pose 1080p) ; active la détection des traînées, sans laquelle un satellite serait fondu sur 5 poses. Séquences JPEG/PNG : ancien débruiteur image par image.">Débruitage NPU de la vidéo</label>
+          <input type="checkbox" id="tl-allsky-denoise">
+        </div>
+        <div class="field">
+          <label for="tl-video-fps" title="Images par seconde de la vidéo (durée = nombre de poses / cadence).">Cadence vidéo</label>
+          <select id="tl-video-fps" class="value-input">
+            <option value="12">12 i/s</option><option value="15">15 i/s</option>
+            <option value="24">24 i/s</option><option value="25" selected>25 i/s</option>
+            <option value="30">30 i/s</option><option value="50">50 i/s</option>
+            <option value="60">60 i/s</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="tl-video-crf" title="Qualité d'encodage (CRF). Haute : visuellement sans perte, garde les étoiles faibles et les dégradés sombres ; fichier ~2× plus gros que Standard.">Qualité vidéo</label>
+          <select id="tl-video-crf" class="value-input">
+            <option value="23">Standard</option><option value="18" selected>Haute</option>
+            <option value="14">Maximale</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="tl-video-codec" title="H.265 10 bits : pas de bandes dans les dégradés sombres, encodage plus lent sur la carte, lu par les téléphones et PC récents.">Codec vidéo</label>
+          <select id="tl-video-codec" class="value-input">
+            <option value="h264" selected>H.264 (compatible partout)</option>
+            <option value="h265">H.265 10 bits (meilleurs dégradés)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="tl-video-stamp" title="Date et heure de chaque pose (heure d'écriture du fichier), en bas à droite de la vidéo.">Date et heure</label>
+          <select id="tl-video-stamp" class="value-input">
+            <option value="1" selected>Affichées</option>
+            <option value="0">Non</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="tl-video-slow" title="Ralentit le montage autour des météores détectés (×4 sur quelques poses, pose du météore tenue 1 s ; 10 événements au plus, les plus brillants ; une traînée prolongée sur les poses voisines est écartée). Le classement n'est pas infaillible : un avion peut déclencher le ralenti. Sert aussi à « Refaire la vidéo ».">Ralenti météores</label>
+          <select id="tl-video-slow" class="value-input">
+            <option value="0" selected>Non</option>
+            <option value="1">Oui</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="tl-video-trail" title="Sillage des objets qui bougent au montage. EMA : chaque image garde une part des précédentes (fond plus lisse, objets rapides plus pâles). Rémanence (séquences FITS) : ce qui dépasse nettement le fond laisse une traînée qui s'efface, l'image courante reste à pleine luminosité (effet comète), le fond n'est pas touché.">Traînée</label>
+          <select id="tl-video-trail" class="value-input">
+            <option value="none" selected>Aucune</option>
+            <optgroup label="Rémanence (FITS)">
+              <option value="rem:0.7">Rémanence courte</option>
+              <option value="rem:0.85">Rémanence moyenne</option>
+              <option value="rem:0.93">Rémanence longue</option>
+            </optgroup>
+            <optgroup label="EMA">
+              <option value="ema:0.6">EMA légère (α 0,6)</option>
+              <option value="ema:0.4">EMA moyenne (α 0,4)</option>
+              <option value="ema:0.25">EMA forte (α 0,25)</option>
+              <option value="ema:0.15">EMA très forte (α 0,15)</option>
+            </optgroup>
+          </select>
+        </div>
+        <div class="field check">
+          <label for="tl-allsky-streaks" title="Chaque image est comparée à la médiane des précédentes et analysée par StreakNet sur le NPU (Hough sans le modèle) : satellites, météores et avions sont repérés, avec une vignette par traînée. Classement par type encore provisoire.">Détection des traînées</label>
+          <input type="checkbox" id="tl-allsky-streaks">
+        </div>
+        <div class="field check">
+          <label for="tl-allsky-events" title="Seules les poses autour d'une traînée détectée sont écrites (5 avant, 5 après), plus une pose de fond par minute pour un petit timelapse de la nuit. Économise le disque (une nuit complète en FITS 1080p : ~80 Go). Active la détection des traînées.">Enregistrer seulement les événements</label>
+          <input type="checkbox" id="tl-allsky-events">
+        </div>
+        <div id="tl-events-kinds" class="hidden" style="display:flex;gap:12px;flex-wrap:wrap;"
+             title="Types qui déclenchent l'enregistrement. Classement encore provisoire : des satellites faibles sont souvent classés « avion » ; garder les trois pour ne rien perdre.">
+          <label><input type="checkbox" class="tl-event-kind" value="avion" checked> Avions</label>
+          <label><input type="checkbox" class="tl-event-kind" value="météore" checked> Météores</label>
+          <label><input type="checkbox" class="tl-event-kind" value="satellite" checked> Satellites</label>
         </div>
         <div class="button-pair">
           <button id="btn-tl-start" class="btn-primary" disabled>Démarrer le timelapse</button>
@@ -218,6 +302,9 @@ try { if (localStorage.getItem('minicam.theme') === 'night') document.documentEl
 
       <div class="tab-panel" data-panel="system" hidden>
         <div class="group-title">WiFi / point d'accès</div>
+        <p class="note">Radxa Zero 3W : Wi-Fi client configuré dans le système (netplan) ; point d'accès <strong>MULTICAM</strong> (192.168.4.1) préparé, pas encore actif. Liaison USB : la carte en 192.168.7.3.</p>
+        <!-- Zero 3W : gestion Wi-Fi client (nmcli) et mode INDI propres au Pi, masqués -->
+        <div hidden>
         <div id="wifi-state" class="wifi-state">—</div>
         <div id="wifi-ip-row" class="wifi-ip-row hidden">
           <span id="wifi-ip-bar" class="wifi-ip-bar"></span>
@@ -253,6 +340,8 @@ try { if (localStorage.getItem('minicam.theme') === 'night') document.documentEl
           <button id="btn-indi-stop" class="hidden">Désactiver INDI</button>
         </div>
 
+        </div>
+
         <div class="group-title">Éclairage</div>
         <div class="button-pair">
           <button id="btn-led-on">LED allumée</button>
@@ -261,23 +350,26 @@ try { if (localStorage.getItem('minicam.theme') === 'night') document.documentEl
         <div id="led-status" class="sys-status"></div>
 
         <div class="group-title">Capteur</div>
+        <div id="sensor-current" class="sys-status"></div>
+        <div id="orientation-box" hidden>
+          <div class="field">
+            <label for="orientation-select">Orientation de l'image</label>
+            <select id="orientation-select">
+              <option value="0">Normale</option>
+              <option value="3">Retournée 180°</option>
+              <option value="1">Miroir gauche-droite</option>
+              <option value="2">Miroir haut-bas</option>
+            </select>
+          </div>
+          <p class="note">Faite par le capteur : aperçu, photos, SER et empilements sortent tous dans ce sens. 180° : capteur monté à l'envers, Newton. Miroir : renvoi coudé (lunette, Schmidt-Cassegrain). Après un changement, refaire la calibration du guidage.</p>
+          <div id="orientation-status" class="sys-status"></div>
+        </div>
         <div class="field">
-          <label for="sensor-select">Capteur</label>
+          <label for="sensor-select">Capteur (appliqué au redémarrage)</label>
           <select id="sensor-select"></select>
         </div>
         <button id="btn-sensor-apply" class="btn-warning">Appliquer (redémarrage)</button>
-        <div class="field">
-          <label for="orientation-select">Orientation de l'image</label>
-          <select id="orientation-select">
-            <option value="0">Normale</option>
-            <option value="3">Retournée 180°</option>
-            <option value="1">Miroir gauche-droite</option>
-            <option value="2">Miroir haut-bas</option>
-          </select>
-        </div>
-        <p class="note">Faite par le capteur : aperçu, photos, empilements et timelapse sortent tous dans ce sens. 180° : capteur monté à l'envers, Newton. Miroir : renvoi coudé (lunette, Schmidt-Cassegrain). Gardée pour chaque capteur. Après un changement, refaire la calibration du guidage.</p>
-        <div id="orientation-status" class="sys-status"></div>
-        <p class="note">Vérifiez que le bon capteur est physiquement branché avant d'appliquer : un mauvais appariement rend la caméra indisponible jusqu'à correction.</p>
+        <p class="note">Le capteur est fixé au démarrage (overlay). Branchez la caméra choisie carte éteinte. Seuls les capteurs dont l'overlay Zero 3W est installé sont proposés.</p>
         <div id="sensor-status" class="sys-status"></div>
 
         <div class="group-title">Alimentation</div>
@@ -285,6 +377,7 @@ try { if (localStorage.getItem('minicam.theme') === 'night') document.documentEl
           <button id="btn-reboot">Redémarrer</button>
           <button id="btn-shutdown" class="btn-danger">Éteindre</button>
         </div>
+        <p class="note">Radxa Zero 3W : le redémarrage logiciel reste parfois bloqué. Si la LED ne clignote plus après une minute, couper et remettre l'alimentation.</p>
         <div id="sys-status" class="sys-status"></div>
       </div>
 
@@ -306,7 +399,9 @@ try { if (localStorage.getItem('minicam.theme') === 'night') document.documentEl
 </div>
 
 <script src="/static/app.js"></script>
+<script src="/static/gain_badge.js"></script>
 <script src="/static/sensor_zone.js"></script>
+<script src="/static/streak_zone.js"></script>
 <script type="module">
 import { initShell } from '/static/ui_shell.js';
 initShell({ tabsKey: 'camera.tab', defaultTab: 'timelapse', viewport: false });

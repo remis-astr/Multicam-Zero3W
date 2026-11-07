@@ -1,0 +1,2 @@
+Copie de allsky_app.py d’AllskyStudio (github.com/remis-astr/AllskyStudio, commit ca95a57),
+chargée sans interface par minicam/allsky/engine.py. Mettre à jour en recopiant le fichier.

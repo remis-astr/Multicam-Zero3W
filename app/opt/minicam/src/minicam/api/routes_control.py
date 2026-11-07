@@ -287,6 +287,14 @@ def _led_sysfs() -> str | None:
     return next((p for p in _LED_PATHS if os.path.isdir(p)), None)
 
 
+@router.get("/api/gain_info")
+async def gain_info(request: Request) -> JSONResponse:
+    """Plafond du gain et bascule LCG/HCG du capteur (gain_badge.js)."""
+    camera = request.app.state.camera
+    return JSONResponse({"gain": camera.gain, "gain_max": camera.gain_max,
+                         "hcg": camera.hcg_status(), "hdr": None})
+
+
 @router.get("/system/led")
 async def system_led_status() -> JSONResponse:
     path = _led_sysfs()
