@@ -70,6 +70,13 @@ _HCG_FROM = 3.0
 # suivante, l'image en cours de lecture garde les anciens).
 _SETTLE_FRAMES = 2
 
+# Changement de pose ou de gain pendant une pose longue (repris de Multicam
+# A7S) : redémarrer le flux coupe la pose en cours et coûte ≈ _RESTART_S + 2
+# poses nouvelles (1re image du flux écartée) ; écrire à chaud coûte le reste
+# de la pose en cours + 2 poses nouvelles. On redémarre si ce reste dépasse
+# _RESTART_S + une pose nouvelle.
+_RESTART_S = 1.0
+
 # OpenCV nomme ses codes Bayer d'après la 2e ligne du motif (voir
 # routes_capture._CV2_BAYER_CODE) ; ici en sortie BGR.
 _CV2_BAYER_BGR = {
@@ -142,10 +149,15 @@ class CameraController:
         self._settle_seq = 0
         self._sensor_exp_us = self.exposure_us
         self._sensor_gain = self.gain
+        # dernière demande écrite (comparée avant d'écrire : pas de
+        # redémarrage du flux pour un réglage inchangé)
+        self._req_exp_us = -1
+        self._req_gain = -1.0
         self._prev_exp_us = self.exposure_us
         self._prev_gain = self.gain
         # Numéros d'image croissants d'une ouverture à l'autre
         self._seq_base = 0
+        self._restarting = False
         # Appelées par le fil de capture pour chaque image produite — voir
         # add_frame_callback.
         self._frame_callbacks: list = []
@@ -239,10 +251,10 @@ class CameraController:
         mode = self.current_mode
         cam = V4L2Camera(mode.size[0], mode.size[1], bayer=mode.bayer,
                          sensor_prefix=self.sensor, bits=bits_from_format(mode.format))
-        # retournements : pris par le driver au démarrage du flux seulement
-        cam.start({V4L2_CID_HFLIP: self.orientation & 1,
-                   V4L2_CID_VFLIP: (self.orientation >> 1) & 1})
-        try:
+
+        def prepare() -> None:
+            # bornes du mode, puis pose et gain dans le driver avant le flux :
+            # la première image est déjà prise avec eux
             self._hblank_range = cam.ctrl_range(V4L2_CID_HBLANK)
             self._hblank = cam.get_ctrl(V4L2_CID_HBLANK)
             self._line_us = (mode.size[0] + self._hblank) / _PIXEL_RATE * 1e6
@@ -258,10 +270,18 @@ class CameraController:
             self._cam = cam
             self.gain = min(self.gain, self.gain_max)
             self._write_controls(self.exposure_us, self.gain)
+
+        try:
+            # retournements : pris par le driver au démarrage du flux seulement
+            cam.start({V4L2_CID_HFLIP: self.orientation & 1,
+                       V4L2_CID_VFLIP: (self.orientation >> 1) & 1}, prepare=prepare)
         except Exception:
-            cam.stop()
             self._cam = None
             raise
+        with self._cond:
+            # réglages posés avant le flux ; 1re image écartée (pose incomplète)
+            self._prev_exp_us, self._prev_gain = self._sensor_exp_us, self._sensor_gain
+            self._settle_seq = self._seq_base + 1
         self._running = True
         self._thread = threading.Thread(target=self._capture_loop, name="v4l2-capture", daemon=True)
         self._thread.start()
@@ -341,6 +361,18 @@ class CameraController:
         cam = self._cam
         if cam is None:
             return
+        with self._cond:
+            frame = self._frame
+            same = (exposure_us, gain) == (self._req_exp_us, self._req_gain)
+            # pose en cours : celle de l'image qui suit la dernière reçue
+            nxt = self._sensor_exp_us if frame is None or frame.sequence + 1 >= self._settle_seq \
+                else self._prev_exp_us
+        if not same and frame is not None and self._thread is not None and not self._restarting:
+            remaining = frame.timestamp + nxt / 1e6 - time.monotonic()
+            if remaining > _RESTART_S + exposure_us / 1e6:
+                self._restart_locked(exposure_us, gain)
+                return
+        self._req_exp_us, self._req_gain = exposure_us, gain
         width, height = self.current_mode.size
         vmin, vmax = self._vblank_range
         # Pose longue : au-delà de VMAX maximal (262143 lignes, 3,9 s en
@@ -379,6 +411,28 @@ class CameraController:
             self._prev_exp_us, self._prev_gain = self._sensor_exp_us, self._sensor_gain
             self._sensor_exp_us, self._sensor_gain = real_exp, real_gain
             self._settle_seq = last + 1 + _SETTLE_FRAMES
+
+    def _restart_locked(self, exposure_us: int, gain: float) -> None:
+        """Coupe la pose en cours (arrêt du flux) et repart avec ces
+        réglages ; les captures en attente prennent la première image utile
+        du nouveau flux (voir _open_locked)."""
+        t0 = time.monotonic()
+        with self._cond:
+            self._restarting = True
+        try:
+            self._close_locked()
+            keep = self.exposure_us, self.gain
+            self.exposure_us, self.gain = exposure_us, gain
+            try:
+                self._open_locked()
+            finally:
+                self.exposure_us, self.gain = keep
+        finally:
+            with self._cond:
+                self._restarting = False
+                self._cond.notify_all()
+        log.info("Pose en cours coupée : flux redémarré en %.2f s (pose %d µs, gain %.2f)",
+                 time.monotonic() - t0, exposure_us, gain)
 
     def set_gain(self, gain: float) -> None:
         with self._lock:
@@ -639,12 +693,12 @@ class CameraController:
                 raise RuntimeError("Camera not open")
             last = self._frame.sequence if self._frame else self._seq_base - 1
             target = max(last + 1, self._settle_seq)
-            frame_s = max(self._sensor_exp_us, self._prev_exp_us) / 1e6
+            frame_s = max(self._sensor_exp_us, self._prev_exp_us, self.exposure_us) / 1e6
             timeout = 3.0 + (_SETTLE_FRAMES + 2) * frame_s
             self._waiters += 1
             try:
                 ok = self._cond.wait_for(
-                    lambda: self._cam is None
+                    lambda: (self._cam is None and not self._restarting)
                     or (self._frame is not None and self._frame.array is not None
                         and self._frame.sequence >= max(target, self._settle_seq)),
                     timeout)

@@ -165,8 +165,10 @@ class V4L2Camera:
         self._streaming = False
 
     # --- ouverture / fermeture -------------------------------------------
-    def start(self, ctrls: dict[int, int] | None = None) -> None:
-        """ctrls : contrôles du capteur écrits juste avant STREAMON."""
+    def start(self, ctrls: dict[int, int] | None = None, prepare=None) -> None:
+        """ctrls : contrôles du capteur écrits juste avant STREAMON ;
+        prepare() : appelée juste avant STREAMON (format et tampons en place,
+        bornes des contrôles du mode lisibles)."""
         if not self.subdev:
             raise RuntimeError("subdev du capteur introuvable")
         w, h, code = set_subdev_format(self.subdev, self.width, self.height,
@@ -216,6 +218,8 @@ class V4L2Camera:
 
             for cid, value in (ctrls or {}).items():
                 self.set_ctrl(cid, value)
+            if prepare is not None:
+                prepare()
             _ioctl(self.fd, VIDIOC_STREAMON,
                    ctypes.c_int(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE))
             self._streaming = True
