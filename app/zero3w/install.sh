@@ -13,6 +13,9 @@ find /opt/minicam -name __pycache__ -prune -exec rm -rf {} +
 mkdir -p /etc/minicam
 [ -f /etc/minicam/config.toml ] || cp zero3w/config.toml /etc/minicam/config.toml
 install -d -o radxa -g radxa /var/lib/minicam /photos /timelapse
+install -m 755 zero3w/sbin/minicam-select-sensor zero3w/sbin/minicam-settime zero3w/sbin/minicam-led /usr/local/sbin/
+install -m 440 zero3w/minicam.sudoers /etc/sudoers.d/minicam
+visudo -cf /etc/sudoers.d/minicam
 install -m 644 zero3w/minicam-api.service /etc/systemd/system/minicam-api.service
 systemctl daemon-reload
 systemctl enable minicam-api.service

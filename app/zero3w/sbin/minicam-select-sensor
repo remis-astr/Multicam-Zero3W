@@ -1,0 +1,41 @@
+#!/bin/sh
+# Capteur de Multicam sur la Radxa Zero 3W : remplace l'overlay caméra
+# (zero3w-<capteur>) dans user_overlays de /boot/armbianEnv.txt et le capteur
+# de /etc/minicam/config.toml. Pris en compte au redémarrage suivant.
+# Appelé par sudo depuis le service ; seuls ces noms sont acceptés.
+#   minicam-select-sensor --list     overlays caméra installés (et actif)
+#   minicam-select-sensor imx327
+set -e
+ENV=/boot/armbianEnv.txt
+D=/boot/overlay-user
+active=$(sed -n 's/^user_overlays=.*\bzero3w-\(imx[0-9]*\)\b.*/\1/p' "$ENV")
+if [ "$1" = --list ]; then
+	for f in "$D"/zero3w-imx*.dtbo; do
+		[ -e "$f" ] || continue
+		s=$(basename "$f" .dtbo); s=${s#zero3w-}
+		[ "$s" = "$active" ] && echo "$s active" || echo "$s available"
+	done
+	exit 0
+fi
+case "$1" in
+imx327|imx462|imx477|imx585|imx678|imx662) s=$1 ;;
+*) echo "usage: minicam-select-sensor --list | imx327|imx462|imx477|imx585|imx678|imx662" >&2; exit 2 ;;
+esac
+[ -e "$D/zero3w-$s.dtbo" ] || { echo "overlay zero3w-$s non installé" >&2; exit 1; }
+grep -q '^user_overlays=' "$ENV" || { echo "pas de ligne user_overlays dans $ENV" >&2; exit 1; }
+cp "$ENV" "$ENV.bak"
+if [ -n "$active" ]; then
+	sed -i "s/^\(user_overlays=.*\)\bzero3w-$active\b/\1zero3w-$s/" "$ENV"
+else
+	sed -i "s/^user_overlays=\(.*\)$/user_overlays=\1 zero3w-$s/" "$ENV"
+fi
+grep -q "^user_overlays=.*\bzero3w-$s\b" "$ENV"
+C=/etc/minicam/config.toml
+mkdir -p /etc/minicam
+if grep -q '^sensor *=' "$C" 2>/dev/null; then
+	sed -i "s/^sensor *=.*/sensor = \"$s\"/" "$C"
+else
+	printf '[camera]\nsensor = "%s"\n' "$s" >> "$C"
+fi
+sync
+echo "$s selected"

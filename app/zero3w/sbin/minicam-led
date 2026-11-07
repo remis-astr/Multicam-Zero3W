@@ -1,0 +1,9 @@
+#!/bin/sh
+# LED de la carte (board-led) allumée ou éteinte. Appelé par sudo depuis le service.
+L=/sys/class/leds/board-led
+case "$1" in
+on) v=1 ;; off) v=0 ;;
+*) echo "usage: minicam-led on|off" >&2; exit 2 ;;
+esac
+echo none > "$L/trigger"
+echo "$v" > "$L/brightness"

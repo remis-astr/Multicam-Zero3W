@@ -265,7 +265,7 @@ async def system_health() -> dict[str, Any]:
     return _health()
 
 
-_LED_PATHS = ["/sys/class/leds/ACT", "/sys/class/leds/led0"]
+_LED_PATHS = ["/sys/class/leds/board-led", "/sys/class/leds/ACT", "/sys/class/leds/led0"]
 
 
 def _led_sysfs() -> str | None:
@@ -294,7 +294,7 @@ async def system_led_set(state: str) -> JSONResponse:
     brightness = "1" if state == "on" else "0"
     try:
         subprocess.run(
-            ["sudo", "sh", "-c", f"echo none > {path}/trigger && echo {brightness} > {path}/brightness"],
+            ["sudo", "/usr/local/sbin/minicam-led", state],  # Zero 3W : script restreint (sudoers)
             check=True, capture_output=True,
         )
     except subprocess.CalledProcessError as e:
@@ -352,12 +352,20 @@ class _SensorBody(BaseModel):
     sensor: str
 
 
+def _installed_sensors() -> list[str]:
+    """Zero 3W : capteurs dont l'overlay est installé (/boot/overlay-user)."""
+    r = subprocess.run(["/usr/local/sbin/minicam-select-sensor", "--list"],
+                       capture_output=True, text=True)
+    names = [line.split()[0] for line in r.stdout.splitlines() if line.strip()]
+    return [n for n in SENSOR_PROFILES if n in names] or [load_config()["camera"].get("sensor", "imx327")]
+
+
 @router.get("/system/sensor")
 async def system_sensor_status(request: Request) -> JSONResponse:
     cfg = load_config()
     current = cfg["camera"].get("sensor", "imx327")
     camera = getattr(request.app.state, "camera", None)
-    return JSONResponse({"ok": True, "sensor": current, "sensors": list(SENSOR_PROFILES),
+    return JSONResponse({"ok": True, "sensor": current, "sensors": _installed_sensors(),
                          "orientation": camera.orientation if camera else None})
 
 
@@ -391,8 +399,10 @@ async def system_sensor_set(body: _SensorBody) -> JSONResponse:
     except ValueError as e:
         return JSONResponse({"ok": False, "detail": str(e)}, status_code=400)
     try:
-        _write_camera_sensor_config(profile.name)
-        _write_boot_overlay(profile.dtoverlay)
+        # Zero 3W : overlay dans /boot/armbianEnv.txt et capteur de
+        # config.toml, par le script restreint (sudoers)
+        subprocess.run(["sudo", "/usr/local/sbin/minicam-select-sensor", profile.name],
+                       check=True, capture_output=True)
     except (subprocess.CalledProcessError, ValueError, OSError) as e:
         detail = e.stderr.decode().strip() if isinstance(e, subprocess.CalledProcessError) else str(e)
         return JSONResponse({"ok": False, "detail": detail}, status_code=500)
@@ -488,7 +498,7 @@ async def system_time_set(body: _TimeBody) -> JSONResponse:
     else:
         try:
             subprocess.run(
-                ["sudo", "date", "-s", f"@{client_s:.3f}"],
+                ["sudo", "/usr/local/sbin/minicam-settime", f"{client_s:.3f}"],
                 check=True, capture_output=True,
             )
         except subprocess.CalledProcessError as e:

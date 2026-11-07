@@ -1,0 +1,8 @@
+#!/bin/sh
+# Heure système prise sur le navigateur (point d'accès sans Internet, donc
+# sans NTP). Appelé par sudo depuis le service ; seul un nombre de secondes
+# depuis l'epoch est accepté.
+case "$1" in
+''|*[!0-9.]*|*.*.*) echo "usage: minicam-settime EPOCH_SECONDS" >&2; exit 2 ;;
+esac
+exec /usr/bin/date -s "@$1"
