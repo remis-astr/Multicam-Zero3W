@@ -15,7 +15,14 @@ const elContrastInput    = document.getElementById('contrast-input');
 const elSharpnessInput   = document.getElementById('sharpness-input');
 const elSaturationInput  = document.getElementById('saturation-input');
 const elBrightnessInput  = document.getElementById('brightness-input');
-const elNrInput          = document.getElementById('nr-input');
+const elWbAutoInput      = document.getElementById('wb-auto-input');
+const elToneCurveSelect  = document.getElementById('tone-curve-select');
+const elSkyLevelRow      = document.getElementById('sky-level-row');
+const elSkyLevelInput    = document.getElementById('sky-level-input');
+const elSkyLevelVal      = document.getElementById('sky-level-val');
+const elSkyPctRow        = document.getElementById('sky-pct-row');
+const elSkyPctInput      = document.getElementById('sky-pct-input');
+const elSkyPctVal        = document.getElementById('sky-pct-val');
 const elResSelect        = document.getElementById('res-select');
 const elCameraErrorBanner = document.getElementById('camera-error-banner');
 const elReconnect   = document.getElementById('btn-reconnect');
@@ -27,13 +34,15 @@ function setStatus(msg) { elStatusBar.textContent = msg; }
 function setControls(enabled) {
   elGainInput.disabled       = !enabled;
   elExpoInput.disabled       = !enabled;
-  elWbRedInput.disabled      = !enabled;
-  elWbBlueInput.disabled     = !enabled;
+  elWbAutoInput.disabled     = !enabled;
+  updateWbInputs();
+  elToneCurveSelect.disabled = !enabled;
+  elSkyLevelInput.disabled = !enabled;
+  elSkyPctInput.disabled = !enabled;
   elContrastInput.disabled   = !enabled;
   elSharpnessInput.disabled  = !enabled;
   elSaturationInput.disabled = !enabled;
   elBrightnessInput.disabled = !enabled;
-  elNrInput.disabled         = !enabled;
   elResSelect.disabled       = !enabled;
   if (document.getElementById('btn-tl-start'))
     document.getElementById('btn-tl-start').disabled = !enabled;
@@ -109,18 +118,33 @@ function connect() {
       }
       if (msg.raw_mode !== undefined) elResSelect.value = msg.raw_mode;
       if (msg.wb_red !== undefined) {
-        elWbBlueInput.value = parseFloat(msg.wb_red).toFixed(2);
-        elWbBlueInput.classList.remove('input-error');
+        elWbRedInput.value = parseFloat(msg.wb_red).toFixed(2);
+        elWbRedInput.classList.remove('input-error');
       }
       if (msg.wb_blue !== undefined) {
-        elWbRedInput.value = parseFloat(msg.wb_blue).toFixed(2);
-        elWbRedInput.classList.remove('input-error');
+        elWbBlueInput.value = parseFloat(msg.wb_blue).toFixed(2);
+        elWbBlueInput.classList.remove('input-error');
+      }
+      if (msg.wb_auto !== undefined) {
+        elWbAutoInput.checked = !!msg.wb_auto;
+        updateWbInputs();
       }
       if (msg.contrast !== undefined)       elContrastInput.value   = parseFloat(msg.contrast).toFixed(1);
       if (msg.sharpness !== undefined)      elSharpnessInput.value  = parseFloat(msg.sharpness).toFixed(1);
       if (msg.saturation !== undefined)     elSaturationInput.value = parseFloat(msg.saturation).toFixed(1);
       if (msg.brightness !== undefined)     elBrightnessInput.value = parseFloat(msg.brightness).toFixed(2);
-      if (msg.noise_reduction !== undefined) elNrInput.value = msg.noise_reduction;
+      if (msg.tone_curve !== undefined) {
+        elToneCurveSelect.value = msg.tone_curve;
+        updateSkyLevelRow();
+      }
+      if (msg.sky_level !== undefined) {
+        elSkyLevelInput.value = Math.round(msg.sky_level * 100);
+        elSkyLevelVal.textContent = elSkyLevelInput.value + ' %';
+      }
+      if (msg.sky_pct !== undefined) {
+        elSkyPctInput.value = Math.round(msg.sky_pct);
+        elSkyPctVal.textContent = elSkyPctInput.value + ' %';
+      }
     }
 
     if (msg.cmd === 'error')        setStatus('Erreur : ' + msg.detail);
@@ -167,7 +191,8 @@ function syncClock() {
 function attachValueInput(el, min, max, onValid) {
   function commit() {
     const v = parseFloat(el.value);
-    if (isNaN(v) || v < min || v > max) {
+    const hi = typeof max === 'function' ? max() : max;
+    if (isNaN(v) || v < min || v > hi) {
       el.classList.add('input-error');
     } else {
       el.classList.remove('input-error');
@@ -178,13 +203,26 @@ function attachValueInput(el, min, max, onValid) {
   el.addEventListener('keydown', e => { if (e.key === 'Enter') { commit(); el.blur(); } });
 }
 
-attachValueInput(elGainInput, 1, 64, v => send({ cmd: 'set_gain', value: v }));
+// plafond du capteur (gain_max du statut, posé dans le champ)
+attachValueInput(elGainInput, 1, () => parseFloat(elGainInput.max) || 64, v => send({ cmd: 'set_gain', value: v }));
 
 attachValueInput(elExpoInput, 0.1, 120000, v => send({ cmd: 'set_exposure', value_ms: v }));
 
 function sendWb() {
-  send({ cmd: 'set_wb', red: parseFloat(elWbBlueInput.value), blue: parseFloat(elWbRedInput.value) });
+  send({ cmd: 'set_wb', red: parseFloat(elWbRedInput.value), blue: parseFloat(elWbBlueInput.value) });
 }
+
+// Balance auto : les gains R/B sont calculés par la caméra, champs en lecture seule.
+function updateWbInputs() {
+  const locked = elWbAutoInput.disabled || elWbAutoInput.checked;
+  elWbRedInput.disabled  = locked;
+  elWbBlueInput.disabled = locked;
+}
+
+elWbAutoInput.addEventListener('change', () => {
+  updateWbInputs();
+  send({ cmd: 'set_wb_auto', value: elWbAutoInput.checked });
+});
 
 attachValueInput(elWbRedInput,  0.1, 8, sendWb);
 attachValueInput(elWbBlueInput, 0.1, 8, sendWb);
@@ -196,7 +234,6 @@ function sendIsp() {
     sharpness:      parseFloat(elSharpnessInput.value),
     saturation:     parseFloat(elSaturationInput.value),
     brightness:     parseFloat(elBrightnessInput.value),
-    noise_reduction: parseInt(elNrInput.value),
   });
 }
 
@@ -204,7 +241,19 @@ attachValueInput(elContrastInput,   0,  32, () => sendIsp());
 attachValueInput(elSharpnessInput,  0,  16, () => sendIsp());
 attachValueInput(elSaturationInput, 0,  32, () => sendIsp());
 attachValueInput(elBrightnessInput, -1,  1, () => sendIsp());
-elNrInput.addEventListener('change', sendIsp);
+function updateSkyLevelRow() {
+  const off = elToneCurveSelect.value !== 'asinh';
+  elSkyLevelRow.classList.toggle('hidden', off);
+  elSkyPctRow.classList.toggle('hidden', off);
+}
+elToneCurveSelect.addEventListener('change', () => {
+  updateSkyLevelRow();
+  send({ cmd: 'set_tone_curve', value: elToneCurveSelect.value });
+});
+elSkyLevelInput.addEventListener('input', () => { elSkyLevelVal.textContent = elSkyLevelInput.value + ' %'; });
+elSkyLevelInput.addEventListener('change', () => send({ cmd: 'set_sky_level', value: elSkyLevelInput.value / 100 }));
+elSkyPctInput.addEventListener('input', () => { elSkyPctVal.textContent = elSkyPctInput.value + ' %'; });
+elSkyPctInput.addEventListener('change', () => send({ cmd: 'set_sky_pct', value: Number(elSkyPctInput.value) }));
 
 elResSelect.addEventListener('change', () => {
   send({ cmd: 'set_mode', value: elResSelect.value });
@@ -700,7 +749,9 @@ function _tlSetRunning(running) {
   elSharpnessInput.disabled  = running;
   elSaturationInput.disabled = running;
   elBrightnessInput.disabled = running;
-  elNrInput.disabled         = running;
+  elToneCurveSelect.disabled = running;
+  elSkyLevelInput.disabled = running;
+  elSkyPctInput.disabled = running;
   if (running) {
     elTlPreviewBox.classList.remove('hidden');
     _startTlPreview();

@@ -63,15 +63,36 @@ try { if (localStorage.getItem('minicam.theme') === 'night') document.documentEl
     </details>
 
     <details class="section" open>
-      <summary>Image (ISP)</summary>
+      <summary>Image (rendu logiciel)</summary>
       <div class="section-body">
+        <div class="field check">
+          <label for="wb-auto-input" title="Égalise les moyennes rouge, vert et bleu de l'image (gray world). N'agit que sur l'aperçu et les photos JPEG/PNG, jamais sur le RAW.">Balance des blancs auto</label>
+          <input type="checkbox" id="wb-auto-input" disabled>
+        </div>
         <div class="field">
-          <label for="wb-red-input">Bleu <span class="hint">0,1 – 8</span></label>
+          <label for="wb-red-input">Rouge <span class="hint">0,1 – 8</span></label>
           <input type="number" id="wb-red-input" class="value-input" min="0.1" max="8" step="0.05" disabled>
         </div>
         <div class="field">
-          <label for="wb-blue-input">Rouge <span class="hint">0,1 – 8</span></label>
+          <label for="wb-blue-input">Bleu <span class="hint">0,1 – 8</span></label>
           <input type="number" id="wb-blue-input" class="value-input" min="0.1" max="8" step="0.05" disabled>
+        </div>
+        <div class="field">
+          <label for="tone-curve-select">Courbe <span class="hint">nuit : étirement asinh</span></label>
+          <select id="tone-curve-select" class="value-input" disabled>
+            <option value="gamma">Gamma 2,2</option>
+            <option value="asinh">Étirement asinh (nuit)</option>
+          </select>
+        </div>
+        <div class="slider hidden" id="sky-level-row">
+          <label for="sky-level-input" title="Courbe asinh : luminosité donnée au fond choisi par « Noir ». Plus il est haut, plus l'étirement est fort et le bruit visible">Fond <span class="hint">luminosité du ciel</span></label>
+          <input type="range" id="sky-level-input" min="5" max="30" step="1" value="10" disabled>
+          <span class="range-val" id="sky-level-val">10 %</span>
+        </div>
+        <div class="slider hidden" id="sky-pct-row">
+          <label for="sky-pct-input" title="Courbe asinh : part de l'image prise comme fond, le reste du ciel passe au-dessus. Baisser garde les zones sombres (nuages, ciel inégal) mais éclaircit le ciel ; 50 % = médiane">Noir <span class="hint">percentile du fond</span></label>
+          <input type="range" id="sky-pct-input" min="5" max="50" step="1" value="20" disabled>
+          <span class="range-val" id="sky-pct-val">20 %</span>
         </div>
         <div class="field">
           <label for="contrast-input">Contraste <span class="hint">0 – 32</span></label>
@@ -88,15 +109,6 @@ try { if (localStorage.getItem('minicam.theme') === 'night') document.documentEl
         <div class="field">
           <label for="brightness-input">Luminosité <span class="hint">−1 – 1</span></label>
           <input type="number" id="brightness-input" class="value-input" min="-1" max="1" step="0.05" value="0.0" disabled>
-        </div>
-        <div class="field">
-          <label for="nr-input">Réduction bruit</label>
-          <select id="nr-input" disabled>
-            <option value="0">Désactivée</option>
-            <option value="1" selected>Rapide</option>
-            <option value="2">Haute qualité</option>
-            <option value="3">Minimale</option>
-          </select>
         </div>
       </div>
     </details>

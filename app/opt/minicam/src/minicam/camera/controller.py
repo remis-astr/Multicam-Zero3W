@@ -14,8 +14,8 @@ Même interface publique que la version picamera2 du Raspberry Pi Zero 2 W
     sur le Pi), posés avant le démarrage du flux.
 
 Structure (fil de capture, attente des images aux bons réglages) reprise de
-Multicam A7S, sans ses ajouts (HDR, courbe asinh, Halide, redémarrage du flux
-pendant les poses longues).
+Multicam A7S (balance des blancs auto, courbe asinh, coupure des poses longues),
+sans ses ajouts propres à l'A7S (HDR, Halide, NPU).
 """
 from __future__ import annotations
 
@@ -46,6 +46,26 @@ from minicam.camera.v4l2cam import (
 from minicam.config import load_config, read_state, write_state
 
 log = logging.getLogger(__name__)
+
+TONE_CURVES = ("gamma", "asinh")
+SKY_LEVEL = 0.10     # courbe asinh : niveau du fond du ciel dans l'image (0..1), par défaut
+SKY_LEVEL_RANGE = (0.05, 0.30)   # bornes du réglage « Fond »
+SKY_PCT = 20.0       # courbe asinh : percentile de l'image pris pour le fond, par défaut
+SKY_PCT_RANGE = (5.0, 50.0)      # bornes du réglage « Noir » (50 = médiane)
+SKY_EMA = 0.15       # lissage du fond et du bruit mesurés d'une pose à l'autre
+
+
+def _asinh_k(ped: float, level: float) -> float:
+    """k tel que asinh(k·ped) / asinh(k) = level (fond posé à `level`)."""
+    lo, hi = 1e-1, 1e8
+    for _ in range(60):
+        mid = (lo * hi) ** 0.5
+        if np.arcsinh(mid * ped) / np.arcsinh(mid) < level:
+            lo = mid
+        else:
+            hi = mid
+    return (lo * hi) ** 0.5
+
 
 # Fréquence pixel du driver imx290/imx327 (V4L2_CID_PIXEL_RATE, fixe) : une
 # ligne dure (largeur + HBLANK) / _PIXEL_RATE.
@@ -112,6 +132,21 @@ class CameraController:
             self.raw_mode = self.profile.raw_modes[0].name
         self.wb_red: float = state.get("wb_red", 1.0)
         self.wb_blue: float = state.get("wb_blue", 1.0)
+        # Balance des blancs automatique (gray world sur le RAW, _auto_wb) :
+        # sans ISP ni matrice couleur, le RAW brut tire franchement vers le vert.
+        self.wb_auto: bool = bool(state.get("wb_auto", True))
+        # Courbe de la table RAW -> 8 bits : "gamma" (2,2) ou "asinh"
+        # (étirement de nuit : noir de chaque canal posé sur le fond du ciel,
+        # mesuré à chaque pose et lissé, fond posé à SKY_LEVEL). Repris de
+        # Multicam A7S.
+        self.tone_curve: str = state.get("tone_curve", "gamma")
+        if self.tone_curve not in TONE_CURVES:
+            self.tone_curve = "gamma"
+        self.sky_level: float = min(SKY_LEVEL_RANGE[1], max(SKY_LEVEL_RANGE[0], float(state.get("sky_level", SKY_LEVEL))))
+        self.sky_pct: float = min(SKY_PCT_RANGE[1], max(SKY_PCT_RANGE[0], float(state.get("sky_pct", SKY_PCT))))
+        self._sky: "np.ndarray | None" = None
+        self._sky_last: "np.ndarray | None" = None
+        self._sky_sigma: float | None = None
         self.contrast: float = float(state.get("contrast", 1.0))
         self.sharpness: float = float(state.get("sharpness", 1.0))
         self.saturation: float = float(state.get("saturation", 1.0))
@@ -604,6 +639,89 @@ class CameraController:
         log.info("Rendu : contrast=%.1f sharpness=%.1f saturation=%.1f brightness=%.2f NR=%d",
                  self.contrast, self.sharpness, self.saturation, self.brightness, self.noise_reduction)
 
+    def set_tone_curve(self, curve: str) -> None:
+        if curve not in TONE_CURVES:
+            raise ValueError(f"courbe inconnue : {curve}")
+        with self._lock:
+            self.tone_curve = curve
+            self._sky = self._sky_sigma = self._sky_last = None
+            self._luts = None
+        self._persist()
+        log.info("Tone curve: %s", curve)
+
+    def set_sky_level(self, level: float) -> None:
+        """Courbe asinh : niveau du fond du ciel dans l'image (réglage « Fond »)."""
+        with self._lock:
+            self.sky_level = min(SKY_LEVEL_RANGE[1], max(SKY_LEVEL_RANGE[0], float(level)))
+            self._luts = None
+        self._persist()
+        log.info("Sky level: %.2f", self.sky_level)
+
+    def set_sky_pct(self, pct: float) -> None:
+        """Courbe asinh : percentile de l'image pris pour le fond (réglage
+        « Noir »). Un ciel inégal (nuages, lueur) sous la médiane partirait au
+        noir : un percentile plus bas le garde, au prix d'un ciel plus clair."""
+        with self._lock:
+            self.sky_pct = min(SKY_PCT_RANGE[1], max(SKY_PCT_RANGE[0], float(pct)))
+            self._sky = self._sky_sigma = None
+            self._luts = None
+        self._persist()
+        log.info("Sky percentile: %.0f", self.sky_pct)
+
+    def _measure_sky(self, raw: np.ndarray) -> None:
+        """Courbe asinh : fond de chaque canal (percentile sky_pct, 1 pixel sur 8) et
+        bruit (écart de pixels voisins de même couleur, plan G), lissés
+        d'une pose à l'autre ; tables refaites si le fond bouge de plus de
+        0,1 σ ou le bruit de plus de 2 %."""
+        bits = self.raw_bits
+        black = self.profile.black_level / 2 ** (16 - bits) if self.profile.black_level else 0.0
+        pattern = self.bayer_pattern
+        low: dict[str, list[float]] = {}
+        med: dict[str, list[float]] = {}
+        for dy in (0, 1):
+            for dx in (0, 1):
+                c = pattern[dy * 2 + dx]
+                p, m = np.percentile(raw[dy::8, dx::8], (self.sky_pct, 50.0))
+                low.setdefault(c, []).append(float(p) - black)
+                med.setdefault(c, []).append(float(m) - black)
+        sky = np.array([np.mean(low["R"]), np.mean(low["G"]), np.mean(low["B"])])
+        gi = pattern.index("G")
+        dy, dx = gi // 2, gi % 2
+        g = raw[dy::8, dx::4].astype(np.float32)
+        d = g[:, 1:] - g[:, :-1]
+        sigma = float(np.median(np.abs(d))) * 1.4826 / np.sqrt(2)
+        # gain automatique : médiane, indépendante du réglage « Noir »
+        self._sky_last = np.array([np.mean(med["R"]), np.mean(med["G"]), np.mean(med["B"])])
+        a = SKY_EMA
+        if self._sky is None:
+            new_sky, new_sigma = sky, sigma
+        else:
+            new_sky = (1 - a) * self._sky + a * sky
+            new_sigma = (1 - a) * self._sky_sigma + a * sigma
+        if (self._sky is None or np.max(np.abs(new_sky - self._sky)) > 0.1 * max(new_sigma, 1e-3)
+                or abs(new_sigma / max(self._sky_sigma, 1e-6) - 1) > 0.02):
+            self._sky, self._sky_sigma = new_sky, new_sigma
+            self._luts = None
+        else:
+            self._sky, self._sky_sigma = new_sky, new_sigma
+
+    def sky_lum(self) -> "float | None":
+        """Courbe asinh : fond du ciel de la dernière pose (médiane, non
+        lissée) rendu comme par la courbe gamma (balance des blancs, gamma 2,2,
+        contraste, luminosité ; moyenne R, G, B sur 8 bits). Sert au gain
+        automatique : en asinh, l'image développée pose toujours le fond au
+        même niveau et ne dit plus rien du gain. None en gamma."""
+        sky = self._sky_last
+        if self.tone_curve != "asinh" or sky is None:
+            return None
+        bits = self.raw_bits
+        black = self.profile.black_level / 2 ** (16 - bits) if self.profile.black_level else 0.0
+        span = self.raw_white - black
+        g = np.array([self.wb_red, 1.0, self.wb_blue])
+        v = np.clip(sky / span * g, 0.0, 1.0) ** (1 / 2.2)
+        v = np.clip((v - 0.5) * self.contrast + 0.5 + self.brightness, 0.0, 1.0)
+        return float(v.mean()) * 255
+
     def set_wb(self, red: float, blue: float) -> None:
         with self._lock:
             self.wb_red = max(0.1, min(8.0, red))
@@ -612,30 +730,86 @@ class CameraController:
         self._persist()
         log.info("WB set R=%.2f B=%.2f", self.wb_red, self.wb_blue)
 
+    def set_wb_auto(self, enabled: bool) -> None:
+        """Balance automatique ; en la coupant, les derniers gains calculés
+        restent comme réglage manuel."""
+        with self._lock:
+            self.wb_auto = enabled
+        self._persist()
+        log.info("WB auto %s (R=%.2f B=%.2f)", "on" if enabled else "off", self.wb_red, self.wb_blue)
+
+    def _auto_wb(self, raw: np.ndarray) -> None:
+        """Gray world : gains R et B qui égalisent les moyennes des plans R,
+        G, B (noir retiré), sur une image sous-échantillonnée, lissés d'une
+        image à l'autre. Tables refaites seulement si un gain bouge de >1 %."""
+        bits = self.raw_bits
+        black = self.profile.black_level / 2 ** (16 - bits) if self.profile.black_level else 0.0
+        means = {}
+        pattern = self.bayer_pattern
+        for dy in (0, 1):
+            for dx in (0, 1):
+                c = pattern[dy * 2 + dx]
+                m = float(raw[dy::8, dx::8].mean()) - black
+                means[c] = means.get(c, 0.0) + m / (2 if c == "G" else 1)
+        if min(means.values()) <= 1.0:
+            return  # image noire : rien à équilibrer
+        alpha = 0.3
+        red = min(8.0, max(0.1, (1 - alpha) * self.wb_red + alpha * means["G"] / means["R"]))
+        blue = min(8.0, max(0.1, (1 - alpha) * self.wb_blue + alpha * means["G"] / means["B"]))
+        if abs(red / self.wb_red - 1) > 0.01 or abs(blue / self.wb_blue - 1) > 0.01:
+            self.wb_red, self.wb_blue = red, blue
+            self._luts = None
+
+    @property
+    def raw_white(self) -> int:
+        return 2 ** self.raw_bits - 1
+
     def _lut_set(self) -> tuple:
         """Tables RAW -> 8 bits pour R, G, B : noir, balance des blancs,
-        gamma 2,2, luminosité/contraste, en une seule indexation."""
+        luminosité/contraste, gamma ~sRGB, en une seule indexation."""
         bits = self.raw_bits
         luts = self._luts
+        # tables propres à la profondeur du mode (IMX477 : RAW12 natif,
+        # RAW10 binné, noir 256 ou 64) : à refaire quand elle change
         if luts is not None and luts[0].size == 2 ** bits:
             return luts
-        black = self.profile.black_level / 2 ** (16 - bits)
-        white = 2 ** bits - 1
+        black = self.profile.black_level / 2 ** (16 - bits) if self.profile.black_level else 0.0
         x = np.arange(2 ** bits, dtype=np.float32)
-        lin = np.clip((x - black) / (white - black), 0.0, None)
+        lin = np.clip((x - black) / (self.raw_white - black), 0.0, None)
 
-        def lut(gain: float) -> np.ndarray:
-            v = np.clip(lin * gain, 0.0, 1.0) ** (1 / 2.2)
+        def finish(v: np.ndarray) -> np.ndarray:
             v = (v - 0.5) * self.contrast + 0.5 + self.brightness
             return (np.clip(v, 0.0, 1.0) * 255 + 0.5).astype(np.uint8)
 
-        luts = (lut(self.wb_red), lut(1.0), lut(self.wb_blue))
+        if self.tone_curve == "asinh" and self._sky is not None:
+            # x = signal au-dessus du fond du canal (balance des blancs
+            # appliquée) + piédestal de 2 σ : ciel neutre, bruit non écrêté
+            span = self.raw_white - black
+            sig = max(self._sky_sigma / span, 1e-6)
+            ped = 2 * sig
+            k = _asinh_k(ped, self.sky_level)
+            ak = float(np.arcsinh(k))
+
+            def lut(gain: float, sky: float) -> np.ndarray:
+                x = np.clip(lin * gain - sky / span * gain + ped, 0.0, None)
+                return finish(np.minimum(np.arcsinh(k * x) / ak, 1.0))
+
+            luts = (lut(self.wb_red, self._sky[0]), lut(1.0, self._sky[1]), lut(self.wb_blue, self._sky[2]))
+        else:
+            def lut(gain: float) -> np.ndarray:
+                return finish(np.clip(lin * gain, 0.0, 1.0) ** (1 / 2.2))
+
+            luts = (lut(self.wb_red), lut(1.0), lut(self.wb_blue))
         self._luts = luts
         return luts
 
     def _develop(self, raw: np.ndarray) -> np.ndarray:
         """RAW uint16 -> BGR uint8 (h, w, 3) pleine résolution, comme le flux
         "main" de l'ISP."""
+        if self.wb_auto:
+            self._auto_wb(raw)
+        if self.tone_curve == "asinh":
+            self._measure_sky(raw)
         lut_r, lut_g, lut_b = self._lut_set()
         pattern = self.bayer_pattern
         out = np.empty(raw.shape, dtype=np.uint8)
@@ -650,6 +824,10 @@ class CameraController:
         """RAW uint16 -> BGR uint8 en demi-résolution : chaque carré 2x2 du
         motif Bayer donne un pixel (R, moyenne des deux G, B), sans
         dématriçage. Pour l'aperçu."""
+        if self.wb_auto:
+            self._auto_wb(raw)
+        if self.tone_curve == "asinh":
+            self._measure_sky(raw)
         lut_r, lut_g, lut_b = self._lut_set()
         planes: dict[str, list[np.ndarray]] = {"R": [], "G": [], "B": []}
         pattern = self.bayer_pattern
@@ -783,6 +961,10 @@ class CameraController:
             "raw_size": list(self.raw_size),
             "wb_red": self.wb_red,
             "wb_blue": self.wb_blue,
+            "wb_auto": self.wb_auto,
+            "tone_curve": self.tone_curve,
+            "sky_level": self.sky_level,
+            "sky_pct": self.sky_pct,
             "contrast": self.contrast,
             "sharpness": self.sharpness,
             "saturation": self.saturation,
@@ -800,6 +982,10 @@ class CameraController:
             "raw_mode": self.raw_mode,
             "wb_red": self.wb_red,
             "wb_blue": self.wb_blue,
+            "wb_auto": self.wb_auto,
+            "tone_curve": self.tone_curve,
+            "sky_level": self.sky_level,
+            "sky_pct": self.sky_pct,
             "contrast": self.contrast,
             "sharpness": self.sharpness,
             "saturation": self.saturation,

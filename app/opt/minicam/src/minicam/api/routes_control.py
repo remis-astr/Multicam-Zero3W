@@ -59,6 +59,21 @@ def _handle(camera: Any, msg: dict[str, Any], app: Any = None) -> dict[str, Any]
     if cmd == "set_wb":
         camera.set_wb(float(msg["red"]), float(msg["blue"]))
         return {"cmd": "ack", "wb_red": camera.wb_red, "wb_blue": camera.wb_blue}
+    if cmd == "set_wb_auto":
+        camera.set_wb_auto(bool(msg["value"]))
+        return {"cmd": "ack", "wb_auto": camera.wb_auto, "wb_red": camera.wb_red, "wb_blue": camera.wb_blue}
+    if cmd == "set_tone_curve":
+        try:
+            camera.set_tone_curve(str(msg["value"]))
+        except ValueError as e:
+            return {"cmd": "error", "detail": str(e)}
+        return {"cmd": "ack", "tone_curve": camera.tone_curve}
+    if cmd == "set_sky_level":
+        camera.set_sky_level(float(msg["value"]))
+        return {"cmd": "ack", "sky_level": camera.sky_level}
+    if cmd == "set_sky_pct":
+        camera.set_sky_pct(float(msg["value"]))
+        return {"cmd": "ack", "sky_pct": camera.sky_pct}
     if cmd == "set_isp":
         camera.set_isp_controls(
             float(msg.get("contrast",        camera.contrast)),
