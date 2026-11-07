@@ -1,45 +1,73 @@
+"""Caméra de Multicam sur la Radxa Zero 3W : capture V4L2 directe (rkcif).
+
+Même interface publique que la version picamera2 du Raspberry Pi Zero 2 W
+(minicam_program) : les routes et les pages ne changent pas. Ce qui change :
+  - pas de libcamera ni d'ISP : le RAW est lu sur /dev/video0 (rkcif) en
+    uint16 non empaqueté (0..2**bits-1, voir v4l2cam.py) ;
+  - le flux couleur "main" de l'ISP est remplacé par un rendu logiciel du RAW
+    (_develop : noir, balance des blancs, gamma, contraste, saturation,
+    netteté) ;
+  - pose et gain sont écrits sur le subdev du capteur en unités du driver
+    (lignes, pas de 0,3 dB), la durée d'image (VBLANK) suivant la pose comme
+    le faisait FrameDurationLimits ;
+  - l'orientation passe par HFLIP/VFLIP du capteur (Transform de libcamera
+    sur le Pi), posés avant le démarrage du flux.
+
+Structure (fil de capture, attente des images aux bons réglages) reprise de
+Multicam A7S, sans ses ajouts (HDR, courbe asinh, Halide, redémarrage du flux
+pendant les poses longues).
+"""
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from dataclasses import replace
 from typing import Any
 
 import cv2
-from libcamera import Transform
-from picamera2 import Picamera2
+import numpy as np
 
-from minicam.config import load_config, read_state, write_state
 from minicam.camera import sensor_ctrl
+from minicam.camera.request import FrameRequest
 from minicam.camera.sensors import RawMode, bits_from_format, flipped_bayer, get_sensor_profile
+from minicam.camera.v4l2cam import (
+    V4L2_CID_ANALOGUE_GAIN,
+    V4L2_CID_EXPOSURE,
+    V4L2_CID_HBLANK,
+    V4L2_CID_HFLIP,
+    V4L2_CID_VBLANK,
+    V4L2_CID_VFLIP,
+    Frame,
+    V4L2Camera,
+    set_subdev_ctrl,
+)
+from minicam.config import load_config, read_state, write_state
 
 log = logging.getLogger(__name__)
 
-# Au-delà de cette taille, "main" passe en YUV420 avec 2 buffers : en RGB888
-# (3 o/px) un seul buffer natif IMX477 fait 37 Mo, et ni 4 ni même 2 buffers
-# ne s'allouent dans le CMA du Pi Zero 2 W (mesuré : ~135 Mo libres au boot,
-# EBUSY/ENOMEM même à 2 buffers). En YUV420 (1,5 o/px), 2 buffers passent.
-# Les captures sont reconverties en BGR dans _main_to_bgr(), donc les
-# appelants voient toujours le même tableau qu'en RGB888.
-_LARGE_MAIN_PIXELS = 5_000_000
+# Fréquence pixel du driver imx290/imx327 (V4L2_CID_PIXEL_RATE, fixe) : une
+# ligne dure (largeur + HBLANK) / _PIXEL_RATE.
+_PIXEL_RATE = 148.5e6
+# SHS >= 1 : la pose la plus longue d'une image est VMAX - 2 lignes
+_EXPOSURE_MARGIN = 2
+# Pas du gain analogique de la famille IMX290 : 0,3 dB
+_GAIN_STEP_DB = 0.3
 
+# Images à attendre après un changement de pose/gain avant qu'une capture
+# reflète les nouveaux réglages (le capteur les prend à la frontière d'image
+# suivante, l'image en cours de lecture garde les anciens).
+_SETTLE_FRAMES = 2
 
-def _main_stream_params(size: tuple[int, int], buffer_count: int) -> tuple[str, int]:
-    if size[0] * size[1] > _LARGE_MAIN_PIXELS:
-        return "YUV420", min(buffer_count, 2)
-    return "RGB888", buffer_count
-
-
-def _main_to_bgr(main_config: dict[str, Any], arr: Any) -> Any:
-    """Tableau "main" capturé -> BGR (h, w, 3), quel que soit le format du flux.
-
-    Le stride YUV420 est aligné (4096 pour 4056 px de large) : les colonnes
-    de padding sont du bruit vert et sont retirées après conversion."""
-    if main_config["format"] != "YUV420":
-        return arr
-    width = main_config["size"][0]
-    return cv2.cvtColor(arr, cv2.COLOR_YUV2BGR_I420)[:, :width]
+# OpenCV nomme ses codes Bayer d'après la 2e ligne du motif (voir
+# routes_capture._CV2_BAYER_CODE) ; ici en sortie BGR.
+_CV2_BAYER_BGR = {
+    "RGGB": cv2.COLOR_BayerBG2BGR,
+    "BGGR": cv2.COLOR_BayerRG2BGR,
+    "GRBG": cv2.COLOR_BayerGB2BGR,
+    "GBRG": cv2.COLOR_BayerGR2BGR,
+}
 
 
 class CameraController:
@@ -53,6 +81,10 @@ class CameraController:
             log.error("Capteur inconnu %r en config — repli sur imx327", self.sensor)
             self.sensor = "imx327"
             self.profile = get_sensor_profile(self.sensor)
+        # Gain maximal réel : borne du contrôle du driver (relevée à
+        # l'ouverture), sous profile.gain_max qui comptait le gain numérique
+        # de l'ISP du Pi.
+        self._gain_code_max: int | None = None
         self.gain: float = min(state.get("gain", cfg["camera"]["default_gain"]), self.profile.gain_max)
         self.exposure_us: int = int(state.get("exposure_us", cfg["camera"]["default_exposure_ms"] * 1000))
         self.raw_mode: str = state.get("raw_mode", self.profile.raw_modes[0].name)
@@ -65,9 +97,8 @@ class CameraController:
         self.saturation: float = float(state.get("saturation", 1.0))
         self.brightness: float = float(state.get("brightness", 0.0))
         self.noise_reduction: int = int(state.get("noise_reduction", 1))
-        # Orientation de l'image (Transform de libcamera, faite par le
-        # capteur) : bit 0 miroir gauche-droite, bit 1 miroir haut-bas,
-        # 3 = 180° ; gardée par capteur
+        # Orientation de l'image (HFLIP/VFLIP du capteur) : bit 0 miroir
+        # gauche-droite, bit 1 miroir haut-bas, 3 = 180° ; gardée par capteur
         self.orientation: int = int(state.get("orientations", {}).get(self.sensor, 0)) & 3
         # Fenêtre du capteur (profile.zone) : décalage depuis la position
         # centrée du mode, pixels natifs de l'image, déplacé pendant le flux ;
@@ -78,11 +109,34 @@ class CameraController:
         self.zone_available: bool = False
         self._subdev: str | None = None
         self._lock = threading.Lock()
-        self._picam2: Picamera2 | None = None
-        # Appelées par picamera2 (son thread caméra) pour chaque image produite
-        # — voir add_frame_callback.
+        self._cam: V4L2Camera | None = None
+        self._thread: threading.Thread | None = None
+        self._running = False
+        # Durée d'une ligne du mode ouvert (µs) et bornes de VBLANK
+        self._line_us = 2200 / _PIXEL_RATE * 1e6
+        self._vblank_range = (0, 0)
+        self._vblank = 0
+        # Dernière image reçue + attente des suivantes (capture_*)
+        self._cond = threading.Condition()
+        self._frame: Frame | None = None
+        # Captures en attente d'une image : le fil de capture ne copie une
+        # image que si quelqu'un l'attend ou si une fonction de rappel est
+        # inscrite (V4L2Camera.read(copy=)).
+        self._waiters = 0
+        # Réglages effectivement sur le capteur à partir de l'image _settle_seq
+        self._settle_seq = 0
+        self._sensor_exp_us = self.exposure_us
+        self._sensor_gain = self.gain
+        self._prev_exp_us = self.exposure_us
+        self._prev_gain = self.gain
+        # Numéros d'image croissants d'une ouverture à l'autre
+        self._seq_base = 0
+        # Appelées par le fil de capture pour chaque image produite — voir
+        # add_frame_callback.
         self._frame_callbacks: list = []
+        self._luts: tuple | None = None
 
+    # --- modes ---------------------------------------------------------------
     def _mode_info(self, mode: RawMode) -> RawMode:
         """Le mode "zone" prend la taille choisie (zone_size) ; sans fenêtre
         horizontale sur le capteur (hw_x faux), la largeur est un recadrage
@@ -107,11 +161,6 @@ class CameraController:
                 if not m.zone_driver or self.zone_available]
 
     def _raw_stream(self) -> tuple[tuple[int, int], str]:
-        """True sensor/RAW capture size+format, per the selected raw_mode —
-        must match what libcamera actually negotiates (see the check in
-        open()). Use `raw_size` instead for anything describing data as
-        delivered to callers (FITS header, WS metadata, UI) — modes with a
-        `crop_width` deliver a narrower width than they capture."""
         mode = self.current_mode
         return mode.size, mode.format
 
@@ -122,268 +171,211 @@ class CameraController:
 
     @property
     def raw_size(self) -> tuple[int, int]:
-        """Delivered RAW size — what capture_raw()/capture_raw_with_settings()
-        actually hand back after CameraController._apply_width_crop, and what
-        FITS/WS metadata should describe. See _raw_stream() for the true
-        (possibly wider) sensor capture size."""
+        """Taille RAW livrée (après recadrage logiciel en largeur)."""
         return self.current_mode.delivered_size
 
     @property
+    def gain_max(self) -> float:
+        if self._gain_code_max is None:
+            return self.profile.gain_max
+        return min(self.profile.gain_max, 10 ** (self._gain_code_max * _GAIN_STEP_DB / 20))
+
+    @property
     def bayer_pattern(self) -> str:
-        """True Bayer phase of the active raw_mode's output (see RawMode.bayer),
-        turned by the orientation when the sensor does not keep it
-        (profile.flip_bayer)."""
+        """Vrai ordre Bayer de l'image : celui du mode, tourné par
+        l'orientation si le capteur ne décale pas sa lecture."""
         if self.profile.flip_bayer and self.orientation:
             return flipped_bayer(self.current_mode.bayer, self.orientation)
         return self.current_mode.bayer
 
-    def _transform(self) -> Transform:
-        return Transform(hflip=self.orientation & 1, vflip=(self.orientation >> 1) & 1)
-
     def width_crop_x0(self) -> int:
-        """Première colonne du recadrage logiciel en largeur (crop_width)
-        dans l'image capturée : centré, décalé de crop_offset[0] pour les
-        capteurs sans fenêtre horizontale (zone.hw_x faux) ; sur un groupe
-        de packing entier (phase Bayer gardée)."""
+        """Première colonne du recadrage logiciel en largeur (crop_width) :
+        centré, décalé de crop_offset[0] pour les capteurs sans fenêtre
+        horizontale ; pair (phase Bayer)."""
         mode = self.current_mode
         if mode.crop_width is None:
             return 0
-        group = 4 if bits_from_format(mode.format) == 10 else 2
         x0 = (mode.size[0] - mode.crop_width) // 2
         if self.profile.zone and not self.profile.zone.hw_x:
             x0 += self.crop_offset[0]
-        return max(0, min(mode.size[0] - mode.crop_width, x0)) // group * group
+        return max(0, min(mode.size[0] - mode.crop_width, x0)) & ~1
 
-    def _make_config(
-        self,
-        main_size: tuple[int, int] | None = None,
-        buffer_count: int = 4,
-    ) -> Any:
-        raw_size, raw_format = self._raw_stream()
-        if main_size is None:
-            # The ISP scaler crops/scales "main" independently of RAW, so a
-            # crop_width mode can get its narrower width here for free (a
-            # real ISP crop) — unlike RAW, which has no such lever and needs
-            # _apply_width_crop after capture instead.
-            main_size = self.raw_size
-        main_format, buffer_count = _main_stream_params(main_size, buffer_count)
-        return self._picam2.create_video_configuration(  # type: ignore[union-attr]
-            main={"format": main_format, "size": main_size},
-            raw={"format": raw_format, "size": raw_size},
-            display=None,
-            buffer_count=buffer_count,
-            transform=self._transform(),
-        )
-
-    def _apply_width_crop(self, raw_arr: Any) -> Any:
-        """Center-crop a captured RAW array's width to the active mode's
-        crop_width, if set — see RawMode.crop_width for why this exists
-        (no hardware width-crop lever on this sensor).
-
-        `raw_arr` is picamera2's packed-format array, shape
-        (height, width_bytes) — width_bytes bytes-per-row, not pixels, so
-        the crop is a plain byte-range slice, not a pixel slice. This is only
-        exact (no repacking needed) because both the pixel offset and the
-        crop width are chosen to land on whole packing-group boundaries
-        (2 pixels/3 bytes at 12-bit, 4 pixels/5 bytes at 10-bit) — asserted
-        below rather than silently misaligning the Bayer phase or corrupting
-        the packed data if a future mode picks a width that doesn't divide
-        evenly.
-        """
+    def _apply_width_crop(self, raw_arr: np.ndarray) -> np.ndarray:
         mode = self.current_mode
         if mode.crop_width is None:
             return raw_arr
-        bits = bits_from_format(mode.format)
-        pixel_group, byte_group = (4, 5) if bits == 10 else (2, 3)
-        pixel_offset = self.width_crop_x0()
-        if pixel_offset % pixel_group or mode.crop_width % pixel_group:
-            raise ValueError(
-                f"crop_width {mode.crop_width} ne s'aligne pas sur les groupes de "
-                f"packing {bits} bits ({pixel_group} px/{byte_group} octets) pour le mode {mode.name!r}"
-            )
-        byte_offset = pixel_offset * byte_group // pixel_group
-        byte_width = mode.crop_width * byte_group // pixel_group
-        return raw_arr[:, byte_offset:byte_offset + byte_width]
+        x0 = self.width_crop_x0()
+        return raw_arr[:, x0:x0 + mode.crop_width]
 
-    def _full_res_config(self, buffer_count: int = 2) -> Any:
-        """Config at the sensor's true native resolution (profile.raw_size),
-        independent of the currently selected `raw_mode` crop — used only by
-        the full-res still/timelapse paths, never by the fast preview loop.
-        """
-        main_format, buffer_count = _main_stream_params(self.profile.raw_size, buffer_count)
-        return self._picam2.create_video_configuration(  # type: ignore[union-attr]
-            main={"format": main_format, "size": self.profile.raw_size},
-            raw={"format": self.profile.raw_format, "size": self.profile.raw_size},
-            display=None,
-            buffer_count=buffer_count,
-            transform=self._transform(),
-        )
-
-    def _frame_duration_us(self, exposure_us: int) -> int:
-        """Minimum frame duration to accommodate the requested exposure.
-
-        Used to be a hard `max(33333, ...)` (30 fps) floor regardless of the
-        active sensor mode — that silently capped the fast "planetary" crop
-        modes (some good for 100+ fps) at 30 fps even with a short exposure.
-        The real floor is exposure alone; nothing here should impose a
-        slower-than-necessary frame rate; the sensor mode's own timing
-        (frm_length_default / HBLANK, enforced by the kernel driver) is the
-        actual lower bound picamera2/libcamera will clamp to.
-        """
-        return max(1, exposure_us)
-
+    # --- ouverture / fermeture -----------------------------------------------
     def open(self) -> None:
         with self._lock:
             self._open_locked()
 
     def _open_locked(self) -> None:
-        # Avant Picamera2() : libcamera relève les tailles du capteur
-        # (dont celle du mode "zone") au démarrage de son CameraManager.
+        # taille de la zone libre et position de la fenêtre avant le format
         self._write_zone_ctrls(roi=True)
         if self.current_mode.zone_driver and not self.zone_available:
             log.warning("Driver sans fenêtre déplaçable : mode %s", self.profile.raw_modes[0].name)
             self.raw_mode = self.profile.raw_modes[0].name
+        mode = self.current_mode
+        cam = V4L2Camera(mode.size[0], mode.size[1], bayer=mode.bayer,
+                         sensor_prefix=self.sensor, bits=bits_from_format(mode.format))
+        # retournements : pris par le driver au démarrage du flux seulement
+        cam.start({V4L2_CID_HFLIP: self.orientation & 1,
+                   V4L2_CID_VFLIP: (self.orientation >> 1) & 1})
         try:
-            self._picam2 = Picamera2()
-            self._picam2.post_callback = self._dispatch_frame
-            self._picam2.configure(self._make_config())
-            # libcamera silently renegotiates an unsatisfiable RAW request
-            # down to whatever the physically connected sensor actually
-            # supports, instead of raising — so a wrong/mismatched sensor
-            # profile would otherwise "succeed" while reporting incorrect
-            # metadata (gain range, bit depth, FITS INSTRUME...) for data
-            # that's really coming from a different sensor. Catch that
-            # here explicitly.
-            expected_raw_size, _ = self._raw_stream()
-            negotiated_raw_size = tuple(self._picam2.camera_config["raw"]["size"])
-            if negotiated_raw_size != expected_raw_size:
-                raise RuntimeError(
-                    f"capteur détecté incompatible avec le profil {self.sensor!r} : "
-                    f"RAW attendu {expected_raw_size}, négocié {negotiated_raw_size} "
-                    "— vérifie le capteur branché et l'overlay dtoverlay actif"
-                )
-            # ordre Bayer annoncé par libcamera (suit le Transform) contre
-            # celui du profil : signale un capteur dont le comportement sous
-            # retournement n'a pas été mesuré (flip_bayer)
-            told = self._picam2.camera_config["raw"]["format"][1:5]
-            if told != self.bayer_pattern:
-                log.warning("Bayer : libcamera annonce %s, profil %s (orientation %d)",
-                            told, self.bayer_pattern, self.orientation)
-            fd = self._frame_duration_us(self.exposure_us)
-            self._picam2.set_controls({
-                "AnalogueGain": self.gain,
-                "ExposureTime": self.exposure_us,
-                "FrameDurationLimits": (fd, fd),
-                "AeEnable": False,
-                "AwbEnable": False,
-                "ColourGains": (self.wb_red, self.wb_blue),
-                "Contrast":   self.contrast,
-                "Sharpness":  self.sharpness,
-                "Saturation": self.saturation,
-                "Brightness": self.brightness,
-                "NoiseReductionMode": self.noise_reduction,
-            })
-            self._picam2.start()
-            log.info("Camera opened mode=%s gain=%.1f exposure_us=%d", self.raw_mode, self.gain, self.exposure_us)
+            hblank = cam.get_ctrl(V4L2_CID_HBLANK)
+            self._line_us = (mode.size[0] + hblank) / _PIXEL_RATE * 1e6
+            self._vblank_range = cam.ctrl_range(V4L2_CID_VBLANK)
+            self._vblank = cam.get_ctrl(V4L2_CID_VBLANK)
+            self._gain_code_max = cam.ctrl_range(V4L2_CID_ANALOGUE_GAIN)[1]
+            self._cam = cam
+            self._write_controls(self.exposure_us, min(self.gain, self.gain_max))
         except Exception:
-            # Never leave a half-configured Picamera2 behind — status()
-            # reports "open" from `self._picam2 is not None`, and a stale
-            # reference here would claim the camera is open when it isn't.
-            if self._picam2 is not None:
-                try:
-                    self._picam2.close()
-                except Exception:
-                    pass
-                self._picam2 = None
+            cam.stop()
+            self._cam = None
             raise
+        self._running = True
+        self._thread = threading.Thread(target=self._capture_loop, name="v4l2-capture", daemon=True)
+        self._thread.start()
+        log.info("Camera opened mode=%s gain=%.1f exposure_us=%d (ligne %.2f µs, gain max %.1f)",
+                 self.raw_mode, self.gain, self.exposure_us, self._line_us, self.gain_max)
 
-    def _dispatch_frame(self, request: Any) -> None:
-        for fn in list(self._frame_callbacks):
+    def close(self) -> None:
+        with self._lock:
+            self._close_locked()
+            log.info("Camera closed")
+
+    def _close_locked(self) -> None:
+        self._running = False
+        if self._thread:
+            self._thread.join(timeout=5.0)
+            self._thread = None
+        if self._cam:
+            self._cam.stop()
+            self._cam = None
+        with self._cond:
+            if self._frame is not None:
+                self._seq_base = self._frame.sequence + 1
+            self._frame = None
+            self._cond.notify_all()
+
+    def _reopen_locked(self) -> None:
+        was_open = self._cam is not None
+        self._close_locked()
+        if was_open:
+            self._open_locked()
+        else:
+            self._write_zone_ctrls(roi=True)
+
+    def _capture_loop(self) -> None:
+        cam = self._cam
+        base = self._seq_base
+        while self._running and cam is self._cam:
             try:
-                fn(request)
-            except Exception:
-                log.exception("Callback d'image en échec")
+                frame = cam.read(0.5, copy=self._waiters > 0 or bool(self._frame_callbacks))
+            except OSError:
+                log.exception("Lecture V4L2 en échec")
+                time.sleep(0.5)
+                continue
+            if frame is None:
+                continue
+            frame.sequence += base
+            with self._cond:
+                if frame.sequence >= self._settle_seq:
+                    frame.exposure_us, frame.gain = self._sensor_exp_us, self._sensor_gain
+                else:
+                    frame.exposure_us, frame.gain = self._prev_exp_us, self._prev_gain
+                self._frame = frame
+                self._cond.notify_all()
+            if self._frame_callbacks and frame.array is not None:
+                request = FrameRequest(frame.array, self.current_mode.size, self._metadata(frame))
+                for fn in list(self._frame_callbacks):
+                    try:
+                        fn(request)
+                    except Exception:
+                        log.exception("Callback d'image en échec")
 
     def add_frame_callback(self, fn) -> None:
-        """`fn(request)` est appelée dans le thread caméra de picamera2 pour
-        chaque image produite, y compris celles qu'aucune capture ne demande
-        (présélection Lucky Stack : aucune image ratée). Elle doit rendre la
-        main vite : pour garder l'image plus longtemps, `request.acquire()`
-        puis `request.release()` depuis un autre thread. Survit aux
-        réouvertures de la caméra."""
+        """`fn(request)` est appelée dans le fil de capture pour chaque image
+        produite (présélection Lucky Stack : aucune image ratée). Elle doit
+        rendre la main vite. Survit aux réouvertures de la caméra."""
         self._frame_callbacks.append(fn)
 
     def remove_frame_callback(self, fn) -> None:
         if fn in self._frame_callbacks:
             self._frame_callbacks.remove(fn)
 
-    def close(self) -> None:
-        with self._lock:
-            self._close_locked()
-
-    def _close_locked(self) -> None:
-        if self._picam2:
-            p, self._picam2 = self._picam2, None
-            p.stop()
-            # captures en attente (boucle d'aperçu, flux /ws/raw) : annulées,
-            # sinon elles attendraient pour toujours une caméra refermée
-            p.cancel_all_and_flush()
-            p.close()
-            log.info("Camera closed")
+    # --- réglages du capteur ------------------------------------------------
+    def _write_controls(self, exposure_us: int, gain: float) -> None:
+        """Pose (lignes), durée d'image (VBLANK) et gain (pas de 0,3 dB) sur
+        le subdev ; les captures suivantes attendent que l'image les reflète
+        (_settle_seq)."""
+        cam = self._cam
+        if cam is None:
+            return
+        height = self.current_mode.size[1]
+        lines = max(1, round(exposure_us / self._line_us))
+        vmin, vmax = self._vblank_range
+        vblank = max(vmin, min(vmax, lines + _EXPOSURE_MARGIN - height))
+        lines = min(lines, vblank + height - _EXPOSURE_MARGIN)
+        code = round(20 * math.log10(max(1.0, gain)) / _GAIN_STEP_DB)
+        code = max(0, min(self._gain_code_max or 0, code))
+        # allonger l'image avant la pose (sa borne suit VBLANK), la raccourcir après
+        order = ((V4L2_CID_VBLANK, vblank), (V4L2_CID_EXPOSURE, lines))
+        if vblank < self._vblank:
+            order = order[::-1]
+        for cid, value in order:
+            cam.set_ctrl(cid, value)
+        self._vblank = vblank
+        cam.set_ctrl(V4L2_CID_ANALOGUE_GAIN, code)
+        real_exp = int(lines * self._line_us)
+        real_gain = 10 ** (code * _GAIN_STEP_DB / 20)
+        with self._cond:
+            last = self._frame.sequence if self._frame else self._seq_base - 1
+            self._prev_exp_us, self._prev_gain = self._sensor_exp_us, self._sensor_gain
+            self._sensor_exp_us, self._sensor_gain = real_exp, real_gain
+            self._settle_seq = last + 1 + _SETTLE_FRAMES
 
     def set_gain(self, gain: float) -> None:
         with self._lock:
-            self.gain = max(1.0, min(self.profile.gain_max, gain))
-            if self._picam2:
-                self._picam2.set_controls({"AnalogueGain": self.gain})
+            self.gain = max(1.0, min(self.gain_max, gain))
+            self._write_controls(self.exposure_us, self.gain)
         self._persist()
         log.info("Gain set to %.2f", self.gain)
 
     def set_gain_transient(self, gain: float) -> float:
         """Apply gain to the sensor without updating self.gain or persisting.
         Used by timelapse auto-gain so restore_preview_settings recovers the original value."""
-        clamped = max(1.0, min(self.profile.gain_max, gain))
+        clamped = max(1.0, min(self.gain_max, gain))
         with self._lock:
-            if self._picam2:
-                self._picam2.set_controls({"AnalogueGain": clamped})
+            self._write_controls(self.exposure_us, clamped)
         return clamped
 
+    def set_exposure_ms(self, ms: float) -> None:
+        with self._lock:
+            self.exposure_us = int(max(0.1, min(120000.0, ms)) * 1000)
+            self._write_controls(self.exposure_us, self.gain)
+        self._persist()
+        log.info("Exposure set to %d µs (sur le capteur : %d µs)", self.exposure_us, self._sensor_exp_us)
+
     def set_orientation(self, orientation: int) -> None:
-        """Orientation de l'image (0..3) : caméra rouverte avec le nouveau
-        Transform."""
+        """Orientation de l'image (0..3) : caméra rouverte (retournements
+        pris au démarrage du flux)."""
         with self._lock:
             self.orientation = int(orientation) & 3
-            if self._picam2:
-                self._close_locked()
-                self._open_locked()
+            self._reopen_locked()
         self._persist()
         log.info("Orientation %d", self.orientation)
 
     def set_mode(self, name: str) -> None:
-        """Switch the active raw/main sensor mode (crop size + binning)."""
+        """Change de mode capteur : flux arrêté, nouveau format, relancé."""
         if self.profile.get_raw_mode(name).zone_driver and not self.zone_available:
             raise ValueError(f"{self.sensor} : mode {name} absent du driver installé")
         with self._lock:
             self.raw_mode = name
-            if self._picam2 and name == "zone":
-                # taille de la zone relevée par libcamera à l'ouverture seulement
-                self._close_locked()
-                self._open_locked()
-            elif self._picam2:
-                self._picam2.stop()
-                # flux arrêté : position bornée pour ce mode, prise au démarrage
-                self._write_zone_ctrls()
-                self._picam2.configure(self._make_config())
-                fd = self._frame_duration_us(self.exposure_us)
-                self._picam2.set_controls({
-                    "AnalogueGain": self.gain,
-                    "ExposureTime": self.exposure_us,
-                    "FrameDurationLimits": (fd, fd),
-                    "AeEnable": False,
-                    "AwbEnable": False,
-                    "ColourGains": (self.wb_red, self.wb_blue),
-                })
-                self._picam2.start()
+            self._reopen_locked()
         self._persist()
         log.info("Raw mode set to %s", self.raw_mode)
 
@@ -414,7 +406,7 @@ class CameraController:
         self.crop_offset = self._clamp_crop(mode, *self.crop_offset)
         values += [(c, v) for c, v in zip(zone.ctrl_crop, self.crop_offset) if c is not None]
         for cid, v in values:
-            sensor_ctrl.set_ctrl(self._subdev, cid, v)
+            set_subdev_ctrl(self._subdev, cid, v)
 
     def _clamp_crop(self, mode: RawMode, x: int, y: int) -> tuple[int, int]:
         """Décalage borné au capteur et ramené vers 0 sur le pas du driver
@@ -445,8 +437,7 @@ class CameraController:
 
     def set_zone(self, width: int, height: int, x: int, y: int) -> None:
         """Passe dans le mode "zone" (fenêtre libre width x height, pixels
-        natifs, décalée de x, y depuis le centre) : caméra rouverte, seul
-        moyen pour que libcamera voie la nouvelle taille."""
+        natifs, décalée de x, y depuis le centre) : caméra rouverte."""
         zone = self.profile.zone
         if zone is None or not self.zone_available:
             raise ValueError(f"{self.sensor} : pas de fenêtre libre")
@@ -455,23 +446,18 @@ class CameraController:
             v = lo + round((max(lo, min(hi, int(v))) - lo) / st) * st
             size.append(min(v, hi - (hi - lo) % st))
         # le driver choisit le mode par la taille seule : éviter celles des
-        # modes fixes (binnés surtout, champ double) ; sans fenêtre
-        # horizontale, la taille lue est la pleine largeur × hauteur
+        # modes fixes ; sans fenêtre horizontale, la taille lue est la pleine
+        # largeur × hauteur
         fixed = {m.size for m in self.profile.raw_modes if m.name != "zone"}
         i = 0 if zone.hw_x else 1
         hw = tuple(size) if zone.hw_x else (zone.array[0], size[1])
         if hw in fixed:
             size[i] += -zone.roi_step[i] if size[i] - zone.roi_step[i] >= zone.roi_min[i] else zone.roi_step[i]
         with self._lock:
-            was_open = self._picam2 is not None
-            self._close_locked()
             self.zone_size = (size[0], size[1])
             self.raw_mode = "zone"
             self.crop_offset = (int(x), int(y))
-            if was_open:
-                self._open_locked()
-            else:
-                self._write_zone_ctrls(roi=True)
+            self._reopen_locked()
         self._persist()
         log.info("Fenêtre libre %dx%d, décalage %s", size[0], size[1], self.crop_offset)
 
@@ -489,21 +475,20 @@ class CameraController:
                        "vblank": zone.vblank, "bits": zone.bits},
             "crop_offset": list(self.crop_offset),
             "crop_range": [(a - s) // 2 for a, s in zip(zone.array, mode.analog)] if mode.analog else [0, 0],
-            # taille livrée (après recadrage logiciel en largeur) : celle de l'aperçu
             "mode": mode.name, "size": list(mode.delivered_size),
             "analog": list(mode.analog) if mode.analog else None,
             "binned": mode.binned,
-            # plein champ le plus léger (binné de préférence) pour choisir une zone
             "full_mode": min((m for m in self.profile.raw_modes if m.analog == zone.array),
                              key=lambda m: m.size[0] * m.size[1]).name,
         }
 
     def reset_mode_to_default(self) -> None:
         """Revenir (caméra fermée) au mode par défaut, persisté pour le
-        prochain démarrage — repli quand le mode mémorisé ne s'alloue pas."""
+        prochain démarrage."""
         self.raw_mode = self.profile.raw_modes[0].name
         self._persist()
 
+    # --- rendu (remplace l'ISP) -------------------------------------------------
     def set_isp_controls(
         self,
         contrast: float,
@@ -518,258 +503,181 @@ class CameraController:
             self.saturation = max(0.0, min(32.0, saturation))
             self.brightness = max(-1.0, min(1.0, brightness))
             self.noise_reduction = max(0, min(3, noise_reduction))
-            if self._picam2:
-                self._picam2.set_controls({
-                    "Contrast":   self.contrast,
-                    "Sharpness":  self.sharpness,
-                    "Saturation": self.saturation,
-                    "Brightness": self.brightness,
-                    "NoiseReductionMode": self.noise_reduction,
-                })
+            self._luts = None
         self._persist()
-        log.info("ISP controls: contrast=%.1f sharpness=%.1f saturation=%.1f brightness=%.2f NR=%d",
+        log.info("Rendu : contrast=%.1f sharpness=%.1f saturation=%.1f brightness=%.2f NR=%d",
                  self.contrast, self.sharpness, self.saturation, self.brightness, self.noise_reduction)
 
     def set_wb(self, red: float, blue: float) -> None:
         with self._lock:
             self.wb_red = max(0.1, min(8.0, red))
             self.wb_blue = max(0.1, min(8.0, blue))
-            if self._picam2:
-                self._picam2.set_controls({"ColourGains": (self.wb_red, self.wb_blue)})
+            self._luts = None
         self._persist()
         log.info("WB set R=%.2f B=%.2f", self.wb_red, self.wb_blue)
 
-    def set_exposure_ms(self, ms: float) -> None:
-        with self._lock:
-            self.exposure_us = int(max(0.1, min(120000.0, ms)) * 1000)
-            if self._picam2:
-                fd = self._frame_duration_us(self.exposure_us)
-                self._picam2.set_controls({
-                    "ExposureTime": self.exposure_us,
-                    "FrameDurationLimits": (fd, fd),
-                })
-        self._persist()
-        log.info("Exposure set to %d µs", self.exposure_us)
+    def _lut_set(self) -> tuple:
+        """Tables RAW -> 8 bits pour R, G, B : noir, balance des blancs,
+        gamma 2,2, luminosité/contraste, en une seule indexation."""
+        bits = self.raw_bits
+        luts = self._luts
+        if luts is not None and luts[0].size == 2 ** bits:
+            return luts
+        black = self.profile.black_level / 2 ** (16 - bits)
+        white = 2 ** bits - 1
+        x = np.arange(2 ** bits, dtype=np.float32)
+        lin = np.clip((x - black) / (white - black), 0.0, None)
+
+        def lut(gain: float) -> np.ndarray:
+            v = np.clip(lin * gain, 0.0, 1.0) ** (1 / 2.2)
+            v = (v - 0.5) * self.contrast + 0.5 + self.brightness
+            return (np.clip(v, 0.0, 1.0) * 255 + 0.5).astype(np.uint8)
+
+        luts = (lut(self.wb_red), lut(1.0), lut(self.wb_blue))
+        self._luts = luts
+        return luts
+
+    def _develop(self, raw: np.ndarray) -> np.ndarray:
+        """RAW uint16 -> BGR uint8 (h, w, 3) pleine résolution, comme le flux
+        "main" de l'ISP."""
+        lut_r, lut_g, lut_b = self._lut_set()
+        pattern = self.bayer_pattern
+        out = np.empty(raw.shape, dtype=np.uint8)
+        for dy in (0, 1):
+            for dx in (0, 1):
+                c = pattern[dy * 2 + dx]
+                lut = lut_r if c == "R" else lut_b if c == "B" else lut_g
+                out[dy::2, dx::2] = lut[raw[dy::2, dx::2]]
+        return self._finish(cv2.cvtColor(out, _CV2_BAYER_BGR[pattern]))
+
+    def _develop_half(self, raw: np.ndarray) -> np.ndarray:
+        """RAW uint16 -> BGR uint8 en demi-résolution : chaque carré 2x2 du
+        motif Bayer donne un pixel (R, moyenne des deux G, B), sans
+        dématriçage. Pour l'aperçu."""
+        lut_r, lut_g, lut_b = self._lut_set()
+        planes: dict[str, list[np.ndarray]] = {"R": [], "G": [], "B": []}
+        pattern = self.bayer_pattern
+        h, w = raw.shape
+        raw = raw[:h & ~1, :w & ~1]
+        for dy in (0, 1):
+            for dx in (0, 1):
+                planes[pattern[dy * 2 + dx]].append(raw[dy::2, dx::2])
+        g0, g1 = planes["G"]
+        g = (g0 + g1) >> 1   # 2 x 12 bits tient dans uint16
+        bgr = cv2.merge([lut_b[planes["B"][0]], lut_g[g], lut_r[planes["R"][0]]])
+        return self._finish(bgr)
+
+    def _finish(self, bgr: np.ndarray) -> np.ndarray:
+        """Saturation et netteté, communes aux deux rendus."""
+        if abs(self.saturation - 1.0) > 1e-3:
+            gray = cv2.cvtColor(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
+            bgr = cv2.addWeighted(bgr, self.saturation, gray, 1.0 - self.saturation, 0)
+        if self.sharpness > 1.0 + 1e-3:
+            blur = cv2.GaussianBlur(bgr, (0, 0), 1.0)
+            amount = min(self.sharpness - 1.0, 4.0)
+            bgr = cv2.addWeighted(bgr, 1.0 + amount, blur, -amount, 0)
+        return bgr
+
+    # --- captures -----------------------------------------------------------
+    def _metadata(self, frame: Frame) -> dict[str, Any]:
+        return {
+            "ExposureTime": frame.exposure_us,
+            "AnalogueGain": frame.gain,
+            "SensorTimestamp": int(frame.timestamp * 1e9),
+            "FrameSequence": frame.sequence,
+            # échelle 16 bits, comme libcamera
+            "SensorBlackLevels": [self.profile.black_level] * 4,
+        }
+
+    def _next_frame(self) -> Frame:
+        """Prochaine image reçue après l'appel, prise avec les réglages en
+        cours (attend _settle_seq après un changement)."""
+        with self._cond:
+            if self._cam is None:
+                raise RuntimeError("Camera not open")
+            last = self._frame.sequence if self._frame else self._seq_base - 1
+            target = max(last + 1, self._settle_seq)
+            frame_s = max(self._sensor_exp_us, self._prev_exp_us) / 1e6
+            timeout = 3.0 + (_SETTLE_FRAMES + 2) * frame_s
+            self._waiters += 1
+            try:
+                ok = self._cond.wait_for(
+                    lambda: self._cam is None
+                    or (self._frame is not None and self._frame.array is not None
+                        and self._frame.sequence >= max(target, self._settle_seq)),
+                    timeout)
+            finally:
+                self._waiters -= 1
+            if self._cam is None:
+                raise RuntimeError("Camera closed")
+            if not ok:
+                raise RuntimeError(f"aucune image de la caméra en {timeout:.0f} s")
+            return self._frame
+
+    def capture_raw(self) -> tuple[Any, dict[str, Any]]:
+        frame = self._next_frame()
+        return self._apply_width_crop(frame.array), self._metadata(frame)
 
     def capture_raw_with_settings(self, gain: float, exposure_ms: float) -> Any:
         """Capture one RAW frame with temporary settings, then restore."""
         with self._lock:
-            if not self._picam2:
+            if not self._cam:
                 raise RuntimeError("Camera not open")
-            p = self._picam2
             exp_us = int(max(0.1, min(120000.0, exposure_ms)) * 1000)
-            fd = self._frame_duration_us(exp_us)
-            p.set_controls({
-                "AnalogueGain": max(1.0, min(self.profile.gain_max, gain)),
-                "ExposureTime": exp_us,
-                "FrameDurationLimits": (fd, fd),
-            })
-            restore_gain = self.gain
-            restore_exp_us = self.exposure_us
-            restore_fd = self._frame_duration_us(self.exposure_us)
-        # Blocking calls outside the lock so set_gain / set_exposure can proceed
-        p.capture_arrays(["raw"])  # discard — wait for settings
-        arrays, _meta = p.capture_arrays(["raw"])
-        with self._lock:
-            if self._picam2 is p:
-                p.set_controls({
-                    "AnalogueGain": restore_gain,
-                    "ExposureTime": restore_exp_us,
-                    "FrameDurationLimits": (restore_fd, restore_fd),
-                })
-        return self._apply_width_crop(arrays[0])
+            self._write_controls(exp_us, max(1.0, min(self.gain_max, gain)))
+        try:
+            frame = self._next_frame()
+        finally:
+            with self._lock:
+                self._write_controls(self.exposure_us, self.gain)
+        return self._apply_width_crop(frame.array)
+
+    def capture_frame(self) -> Any:
+        """Image couleur (BGR 8 bits) pleine résolution du mode courant."""
+        frame = self._next_frame()
+        return self._develop(self._apply_width_crop(frame.array))
+
+    def capture_preview(self) -> Any:
+        """Image couleur de l'aperçu, en demi-résolution (sans dématriçage)."""
+        frame = self._next_frame()
+        return self._develop_half(self._apply_width_crop(frame.array))
 
     def capture_frame_with_settings(self, gain: float, exposure_ms: float) -> Any:
         """Capture one frame with temporary settings, then restore preview settings."""
-        with self._lock:
-            if not self._picam2:
-                raise RuntimeError("Camera not open")
-            p = self._picam2
-            exp_us = int(max(0.1, min(120000.0, exposure_ms)) * 1000)
-            fd = self._frame_duration_us(exp_us)
-            p.set_controls({
-                "AnalogueGain": max(1.0, min(self.profile.gain_max, gain)),
-                "ExposureTime": exp_us,
-                "FrameDurationLimits": (fd, fd),
-            })
-            restore_gain = self.gain
-            restore_exp_us = self.exposure_us
-            restore_fd = self._frame_duration_us(self.exposure_us)
-            main_config = p.camera_config["main"]
-        # Blocking calls outside the lock
-        p.capture_array("main")  # discard — wait for settings to apply
-        frame = _main_to_bgr(main_config, p.capture_array("main"))
-        with self._lock:
-            if self._picam2 is p:
-                p.set_controls({
-                    "AnalogueGain": restore_gain,
-                    "ExposureTime": restore_exp_us,
-                    "FrameDurationLimits": (restore_fd, restore_fd),
-                })
-        return frame
+        return self._develop(self.capture_raw_with_settings(gain, exposure_ms))
 
     def capture_frame_full_res(self) -> Any:
-        """Capture one ISP-processed frame at the sensor's native resolution.
-
-        The live "main" stream is kept small (preview resolution) so it stays
-        cheap to JPEG-encode continuously — see the preview capture loop.
-        A single still capture can afford the cost of a real reconfigure:
-        stop, switch "main" to the full native size, capture, then switch
-        back. This briefly interrupts the live preview (~1-2s).
-        """
-        with self._lock:
-            if not self._picam2:
-                raise RuntimeError("Camera not open")
-            p = self._picam2
-            preview_config = self._make_config()
-            full_config = self._full_res_config(buffer_count=2)
-            fd = self._frame_duration_us(self.exposure_us)
-            controls = {
-                "AnalogueGain": self.gain,
-                "ExposureTime": self.exposure_us,
-                "FrameDurationLimits": (fd, fd),
-                "AeEnable": False,
-                "AwbEnable": False,
-                "ColourGains": (self.wb_red, self.wb_blue),
-                "Contrast":   self.contrast,
-                "Sharpness":  self.sharpness,
-                "Saturation": self.saturation,
-                "Brightness": self.brightness,
-                "NoiseReductionMode": self.noise_reduction,
-            }
-            p.stop()
-            try:
-                p.configure(full_config)
-                p.set_controls(controls)
-                p.start()
-                p.capture_array("main")  # discard — let the new mode settle
-                frame = _main_to_bgr(p.camera_config["main"], p.capture_array("main"))
-            finally:
-                # Must always leave the camera back in its preview config,
-                # started — a bare `stop()`/`configure()` sequence without
-                # this guarantee left the camera frozen (no exception, just
-                # a stuck preview) the one time the full-res reconfigure hit
-                # the CMA allocation issue mid-capture.
-                try:
-                    p.stop()
-                    p.configure(preview_config)
-                    p.set_controls(controls)
-                    p.start()
-                except Exception:
-                    # The restore attempt hit the same CMA exhaustion right
-                    # after the first failure — a further in-process retry
-                    # just cascades (confirmed: buffers from a failed
-                    # configure() aren't released until the process exits).
-                    # Mark the camera as closed so status()/preview honestly
-                    # report it as unavailable instead of silently freezing
-                    # with a half-broken but "open" camera — only a full
-                    # service restart can recover from here.
-                    log.error("Camera restore-after-failure also failed — marking camera closed")
-                    try:
-                        p.close()
-                    except Exception:
-                        pass
-                    self._picam2 = None
-        return frame
+        """Sans ISP, pas de flux "main" plus petit que le RAW : rien à
+        reconfigurer, l'image du mode courant est déjà pleine résolution."""
+        return self.capture_frame()
 
     def apply_timelapse_settings(self) -> None:
-        """Confirm stored settings are active on the sensor (drain pipeline).
-
-        Captures at whatever raw_mode is currently selected — same as the
-        live preview and raw_fits, no separate reconfigure. Previously this
-        forced a jump to the sensor's true native resolution for isp_jpeg/
-        isp_png sessions (independent of the selected mode), from back when
-        "main" was always a small fixed size; now that "main" already mirrors
-        the selected raw_mode (which can itself be "native" if that's what's
-        wanted), forcing that extra reconfigure was both redundant and the
-        single heaviest CMA allocation the app could make, causing spurious
-        "Cannot allocate memory" failures on isp_jpeg timelapses while
-        raw_fits (which never reconfigured) kept working fine.
-        """
+        """Remettre les réglages mémorisés sur le capteur et attendre une
+        image qui les reflète."""
         with self._lock:
-            if not self._picam2:
+            if not self._cam:
                 raise RuntimeError("Camera not open")
-            p = self._picam2
-            exp_us = self.exposure_us
-            fd = self._frame_duration_us(exp_us)
-            p.set_controls({
-                "AnalogueGain": self.gain,
-                "ExposureTime": exp_us,
-                "FrameDurationLimits": (fd, fd),
-                "Contrast":   self.contrast,
-                "Sharpness":  self.sharpness,
-                "Saturation": self.saturation,
-                "Brightness": self.brightness,
-                "ColourGains": (self.wb_red, self.wb_blue),
-                "NoiseReductionMode": self.noise_reduction,
-            })
-        tolerance = max(500, exp_us // 20)
-        actual = 0
-        for attempt in range(8):
-            _, meta = p.capture_arrays(["raw"])
-            actual = meta.get("ExposureTime", 0)
-            if abs(actual - exp_us) <= tolerance:
-                log.info(
-                    "Timelapse settings confirmed after %d discard(s): "
-                    "requested=%d µs actual=%d µs",
-                    attempt + 1, exp_us, actual,
-                )
-                break
-        else:
-            log.warning(
-                "Timelapse settings not confirmed after 8 frames "
-                "(requested=%d µs, last actual=%d µs) — proceeding anyway",
-                exp_us, actual,
-            )
+            self._write_controls(self.exposure_us, self.gain)
+        frame = self._next_frame()
+        log.info("Timelapse settings applied from frame #%d: exposure=%d µs gain=%.2f",
+                 frame.sequence, frame.exposure_us, frame.gain)
 
     def restore_preview_settings(self) -> None:
         """Restore persistent preview settings after a sequence or timelapse."""
         with self._lock:
-            if not self._picam2:
-                return
-            p = self._picam2
-            fd = self._frame_duration_us(self.exposure_us)
-            p.set_controls({
-                "AnalogueGain": self.gain,
-                "ExposureTime": self.exposure_us,
-                "FrameDurationLimits": (fd, fd),
-                "Contrast":   self.contrast,
-                "Sharpness":  self.sharpness,
-                "Saturation": self.saturation,
-                "Brightness": self.brightness,
-                "ColourGains": (self.wb_red, self.wb_blue),
-                "NoiseReductionMode": self.noise_reduction,
-            })
+            self._write_controls(self.exposure_us, self.gain)
         log.info("Preview settings restored: gain=%.2f exposure_us=%d", self.gain, self.exposure_us)
 
-    def capture_raw(self) -> tuple[Any, dict[str, Any]]:
-        with self._lock:
-            if not self._picam2:
-                raise RuntimeError("Camera not open")
-            p = self._picam2
-        # Release lock before the blocking picamera2 call so set_gain / set_exposure
-        # and the preview loop are never serialised behind a long-exposure wait.
-        arrays, metadata = p.capture_arrays(["raw"])
-        return self._apply_width_crop(arrays[0]), metadata
-
-    def capture_frame(self) -> Any:
-        with self._lock:
-            if not self._picam2:
-                raise RuntimeError("Camera not open")
-            p = self._picam2
-            main_config = p.camera_config["main"]
-        return _main_to_bgr(main_config, p.capture_array("main"))
-
+    # --- état ---------------------------------------------------------------
     def status(self) -> dict[str, Any]:
         return {
             "sensor": self.sensor,
             "gain": self.gain,
-            "gain_max": self.profile.gain_max,
+            "gain_max": self.gain_max,
             "exposure_us": self.exposure_us,
             "exposure_ms": self.exposure_us / 1000,
             "raw_mode": self.raw_mode,
             "raw_modes": [m.name for m in self.raw_modes],
-            # Dimensions livrées de chaque mode (Live Stack : choix du mode et du ROI)
             "raw_modes_info": [
                 {"name": m.name, "width": m.delivered_size[0], "height": m.delivered_size[1],
                  "binned": m.binned, "bits": bits_from_format(m.format)}
@@ -784,7 +692,7 @@ class CameraController:
             "saturation": self.saturation,
             "brightness": self.brightness,
             "noise_reduction": self.noise_reduction,
-            "open": self._picam2 is not None,
+            "open": self._cam is not None,
         }
 
     def _persist(self) -> None:

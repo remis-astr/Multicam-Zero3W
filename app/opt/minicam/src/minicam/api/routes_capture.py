@@ -79,6 +79,8 @@ def raw_msb8(
     Row-stride padding is harmless here since only byte offsets inside the
     tight packed width are ever read.
     """
+    if raw.dtype == np.uint16:   # Zero 3W : RAW déjà dépaqueté par rkcif
+        return (raw[y0:y0 + height, x0:x0 + width] >> (bits - 8)).astype(np.uint8)
     if bits == 12:
         group_px, group_bytes = 2, 3
     elif bits == 10:
@@ -92,6 +94,8 @@ def raw_msb8(
 
 def unpack_raw(raw: np.ndarray, bits: int, width: int) -> np.ndarray:
     """Dispatch to the unpacker matching the sensor's active RAW bit depth."""
+    if raw.dtype == np.uint16:   # Zero 3W : RAW déjà dépaqueté par rkcif
+        return raw[:, :width]
     if bits == 12:
         return _unpack_raw12(raw, width)
     if bits == 10:
@@ -107,6 +111,8 @@ def unpack_raw_box(
     4 px/5 octets en 10 bits) qui couvrent la boîte sont décompressés.
     Mesuré sur le Pi Zero 2 W, ROI 640×480 dans 2028×1080 en 10 bits :
     ~100 ms en décompressant toute l'image puis en découpant."""
+    if raw.dtype == np.uint16:   # Zero 3W : RAW déjà dépaqueté par rkcif
+        return raw[y0:y0 + height, x0:x0 + width]
     if bits == 12:
         group_px, group_bytes = 2, 3
     elif bits == 10:

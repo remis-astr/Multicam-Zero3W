@@ -43,6 +43,7 @@ VIDIOC_STREAMON = 0x40045612
 VIDIOC_STREAMOFF = 0x40045613
 VIDIOC_G_CTRL = 0xC008561B
 VIDIOC_S_CTRL = 0xC008561C
+VIDIOC_QUERYCTRL = 0xC0445624
 VIDIOC_SUBDEV_G_FMT = 0xC0585604
 VIDIOC_SUBDEV_S_FMT = 0xC0585605
 # _IOW('V', BASE_VIDIOC_PRIVATE + 1, int), BASE_VIDIOC_PRIVATE = 192
@@ -175,6 +176,14 @@ class V4L2Camera:
         self.fd = os.open(self.device, os.O_RDWR | os.O_NONBLOCK)
         try:
             self.sfd = os.open(self.subdev, os.O_RDWR)
+            # blanking au minimum du mode : le driver ne fait que borner la
+            # valeur précédente au changement de mode (le 1080p gardait la
+            # ligne du 720p, cadence divisée par 1,8)
+            for cid in (V4L2_CID_HBLANK, V4L2_CID_VBLANK):
+                try:
+                    self.set_ctrl(cid, self.ctrl_range(cid)[0])
+                except OSError:
+                    pass
             _ioctl(self.fd, RKCIF_CMD_SET_CSI_MEMORY_MODE,
                    ctypes.c_int(CSI_LVDS_MEM_WORD_LOW_ALIGN))
 
@@ -294,6 +303,14 @@ class V4L2Camera:
         c = bytearray(struct.pack("<Ii", cid, 0))
         _ioctl(self.sfd, VIDIOC_G_CTRL, c)
         return struct.unpack_from("<i", c, 4)[0]
+
+    def ctrl_range(self, cid: int) -> tuple[int, int]:
+        """(minimum, maximum) actuels d'un contrôle du capteur (les bornes de
+        VBLANK/EXPOSURE suivent le mode)."""
+        q = bytearray(68)
+        struct.pack_into("<I", q, 0, cid)
+        _ioctl(self.sfd, VIDIOC_QUERYCTRL, q)
+        return struct.unpack_from("<ii", q, 40)
 
 
 if __name__ == "__main__":

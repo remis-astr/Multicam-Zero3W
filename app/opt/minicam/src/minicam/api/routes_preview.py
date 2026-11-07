@@ -34,7 +34,9 @@ def _downscale_for_preview(frame):
 def _capture_preview_jpeg(camera: Any) -> bytes | None:
     """Capture + réduction + encodage, dans le thread pool : l'encodage JPEG
     ne doit pas bloquer la boucle asyncio (HTTP et WebSockets)."""
-    frame = _downscale_for_preview(camera.capture_frame())
+    # Zero 3W : rendu logiciel demi-résolution, moins coûteux (capture_preview)
+    capture = getattr(camera, "capture_preview", camera.capture_frame)
+    frame = _downscale_for_preview(capture())
     ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, MJPEG_QUALITY])
     return buf.tobytes() if ok else None
 

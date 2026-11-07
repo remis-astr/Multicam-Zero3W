@@ -366,7 +366,10 @@ async def run_timelapse(camera: Any, app: Any, params: dict) -> None:
             # Auto-gain: measure brightness of the just-captured frame and adjust
             # gain for the next one.
             if auto_gain:
-                if mode == "raw_fits":
+                if mode == "raw_fits" and frame_data[0].dtype == np.uint16:
+                    # Zero 3W : RAW déjà dépaqueté — moyenne sous-échantillonnée sur 8 bits
+                    mean_lum = float(frame_data[0][::8, ::8].mean()) / 2 ** (camera.raw_bits - 8) + 1e-6
+                elif mode == "raw_fits":
                     # Quick brightness estimate straight from the packed bytes,
                     # skipping the sub-byte LSB group (last byte of each pack
                     # group): those "coarse" bytes already approximate

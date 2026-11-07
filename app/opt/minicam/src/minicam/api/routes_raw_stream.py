@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 import cv2
 import numpy as np
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
-from picamera2 import MappedArray
+from minicam.camera.request import MappedArray
 
 from minicam.api import zstd
 from minicam.api.routes_capture import raw_msb8, unpack_raw_box
@@ -130,6 +130,8 @@ def _green_msb8(raw: np.ndarray, bits: int, box: tuple[int, int, int, int], baye
     capteur. La boîte a des décalages pairs (_center_box) : phase conservée."""
     x0, y0, w, h = box
     gx = 0 if bayer[0] == "G" else 1
+    if raw.dtype == np.uint16:   # Zero 3W : RAW déjà dépaqueté par rkcif
+        return (raw[y0:y0 + h:2, x0 + gx:x0 + w:2] >> (bits - 8)).astype(np.uint8)
     group_px, group_bytes = (4, 5) if bits == 10 else (2, 3)
     px = np.arange(x0 + gx, x0 + w, 2)
     cols = (px // group_px) * group_bytes + px % group_px
