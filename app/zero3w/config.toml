@@ -1,0 +1,6 @@
+# Multicam — Radxa Zero 3W
+[camera]
+sensor = "imx327"
+
+[ui]
+name = "Multicam"

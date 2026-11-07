@@ -1,0 +1,18 @@
+[Unit]
+Description=Multicam API (FastAPI, capture V4L2 rkcif) — Radxa Zero 3W
+After=network.target
+
+[Service]
+Type=simple
+User=radxa
+WorkingDirectory=/opt/minicam
+Environment=PYTHONPATH=/opt/minicam/src
+ExecStart=/usr/bin/python3 -m minicam
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=minicam-api
+
+[Install]
+WantedBy=multi-user.target
