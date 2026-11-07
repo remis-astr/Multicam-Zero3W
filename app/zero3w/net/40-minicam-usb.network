@@ -1,0 +1,18 @@
+# Liaison USB Ethernet (gadget RNDIS usb0 + ECM usb1, minicam-net-usb.service) :
+# la carte en 192.168.7.3, l'hôte (PC ou M8S) reçoit 192.168.7.1 par DHCP,
+# comme sur Multicam Pi. Adresse posée seulement sur l'interface qui a la
+# porteuse (une seule route vers 192.168.7.0/24).
+[Match]
+Name=usb0 usb1
+
+[Network]
+Address=192.168.7.3/24
+DHCPServer=yes
+LinkLocalAddressing=no
+IPv6AcceptRA=no
+
+[DHCPServer]
+PoolOffset=1
+PoolSize=1
+EmitDNS=no
+EmitRouter=no

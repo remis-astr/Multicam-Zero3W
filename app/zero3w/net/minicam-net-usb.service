@@ -1,0 +1,13 @@
+[Unit]
+Description=Multicam : gadget USB Ethernet (RNDIS + ECM) sur le port OTG
+After=sys-kernel-config.mount
+Before=systemd-networkd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=PYTHONPATH=/opt/minicam/src
+ExecStart=/usr/bin/python3 -c "from minicam.net.usb_gadget import setup_gadget; setup_gadget()"
+
+[Install]
+WantedBy=multi-user.target

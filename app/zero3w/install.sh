@@ -17,6 +17,14 @@ install -m 755 zero3w/sbin/minicam-select-sensor zero3w/sbin/minicam-settime zer
 install -m 440 zero3w/minicam.sudoers /etc/sudoers.d/minicam
 visudo -cf /etc/sudoers.d/minicam
 install -m 644 zero3w/minicam-api.service /etc/systemd/system/minicam-api.service
+# Liaison USB Ethernet (port OTG) : gadget + networkd, sans toucher au Wi-Fi
+install -m 644 zero3w/net/minicam-net-usb.service /etc/systemd/system/
+install -m 644 zero3w/net/40-minicam-usb.network /etc/systemd/network/
+# Point d'accès MULTICAM : fichiers préparés seulement (voir zero3w/net/)
+install -m 644 zero3w/net/hostapd-multicam.conf /etc/minicam/hostapd-multicam.conf
 systemctl daemon-reload
+systemctl enable minicam-net-usb.service
+systemctl start minicam-net-usb.service
+networkctl reload
 systemctl enable minicam-api.service
 systemctl restart minicam-api.service
