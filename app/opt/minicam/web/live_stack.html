@@ -1,0 +1,1555 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>Live Stack</title>
+<script>
+try { if (localStorage.getItem('minicam.theme') === 'night') document.documentElement.dataset.theme = 'night'; } catch {}
+</script>
+<link rel="stylesheet" href="/static/ui.css">
+</head>
+<body class="app" data-tab="render">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <filter id="night-red" color-interpolation-filters="sRGB">
+    <feColorMatrix type="matrix" values="0.30 0.59 0.11 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0"/>
+  </filter>
+</svg>
+<header class="topbar">
+  <a class="brand" href="/">
+    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M4 12h3M17 12h3M12 4v3M12 17v3"/></svg>
+    <span class="brand-name"></span>
+  </a>
+  <nav class="pages" aria-label="Pages">
+    <a href="/">Caméra</a>
+    <a href="/static/lucky_stack.html">Lucky Stack</a>
+    <a href="/static/live_stack.html" aria-current="page">Live Stack</a>
+    <a href="/static/guidage.html">Guidage</a>
+    <a href="/static/photos_gallery.html">Galerie</a>
+  </nav>
+  <span id="ws-status" class="badge disconnected">Déconnecté</span>
+  <div class="spacer"></div>
+  <button id="btn-theme" class="btn-ghost" aria-pressed="false" title="Mode nuit : tout en rouge sombre, pour garder la vision nocturne">
+    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>
+    <span>Nuit</span>
+  </button>
+  <div class="actions">
+    <button id="btn-start" class="btn-primary">
+      <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4l13 8-13 8z"/></svg>Démarrer
+    </button>
+    <button id="btn-pause" class="hidden" title="Suspend l'empilement : le stack reste affiché, étirement, traitements, pose et gain restent réglables ; Reprendre continue le même stack (images ignorées le temps que le capteur applique une nouvelle pose ou un nouveau gain)">
+      <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg><span>Pause</span>
+    </button>
+    <button id="btn-stop" class="btn-danger hidden">
+      <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>Arrêter
+    </button>
+    <button id="btn-reset" disabled title="Effacer le dernier stack affiché">Reset</button>
+    <button id="btn-save-png" disabled title="Image affichée (étirement compris)">PNG</button>
+    <button id="btn-save-fits" disabled title="Stack brut, 32 bits flottants">FITS</button>
+  </div>
+</header>
+
+<div class="workspace">
+
+  <!-- ── Acquisition ─────────────────────────────────────────────────── -->
+  <aside class="panel panel-left" aria-label="Acquisition">
+    <details class="section" open>
+      <summary>Caméra</summary>
+      <div class="section-body">
+        <div class="field">
+          <label for="gain-input">Gain <span class="hint">1 – 64</span></label>
+          <input type="number" id="gain-input" min="1" max="64" step="0.5" value="8">
+        </div>
+        <div class="field">
+          <label for="expo-input">Exposition <span class="hint">ms</span></label>
+          <input type="number" id="expo-input" min="0.1" max="10000" step="0.1" value="1000">
+        </div>
+        <div class="field check">
+          <label for="sync-camera">Appliquer à la caméra</label>
+          <input type="checkbox" id="sync-camera" checked>
+        </div>
+        <div class="field">
+          <label for="mode-select" title="Modes de lecture du capteur branché (dimensions réelles livrées)">Mode capteur</label>
+          <select id="mode-select"><option value="">—</option></select>
+        </div>
+        <div class="field">
+          <label for="roi-select" title="Recadrage centré dans le mode capteur choisi">ROI</label>
+          <select id="roi-select"><option value="full" selected>Plein champ</option></select>
+        </div>
+      </div>
+    </details>
+
+    <details class="section" open>
+      <summary>Empilement</summary>
+      <div class="section-body">
+        <div class="field check">
+          <label for="align-toggle">Alignement sur les étoiles</label>
+          <input type="checkbox" id="align-toggle" checked>
+        </div>
+        <div class="field check">
+          <label for="row-banding" title="Retire de chaque image le décalage aléatoire propre à chaque ligne du capteur (bruit de ligne horizontal), avant l'empilement. Modifiable pendant l'empilement">Correction du bruit de ligne</label>
+          <input type="checkbox" id="row-banding" checked>
+        </div>
+        <div class="group-title">Tri des images</div>
+        <div class="field check">
+          <label for="quality-on" title="Décoché : aucun rejet sur la HFR ni l'allongement. Modifiable pendant l'empilement">Rejeter les mauvaises images</label>
+          <input type="checkbox" id="quality-on" checked>
+        </div>
+        <div class="field check">
+          <label for="line-reject" title="Lecture corrompue (lignes de pixels aberrants, vues comme des centaines d'étoiles alignées) : les lignes touchées sont remplacées par leurs voisines saines de même couleur ; l'image n'est rejetée que si cela ne suffit pas. Indépendant du tri HFR/allongement. Modifiable pendant l'empilement">Réparer les lignes parasites</label>
+          <input type="checkbox" id="line-reject" checked>
+        </div>
+        <div class="slider">
+          <label for="max-hfr" title="Rejette une image dont les étoiles sont plus étalées (HFR, rayon contenant la moitié du flux) que ce pourcentage au-dessus des meilleures images vues jusqu'ici (flou, turbulence, mise au point) ; 0 = jamais. Modifiable pendant l'empilement">HFR max</label>
+          <input type="range" id="max-hfr" min="0" max="100" step="5" value="20">
+          <span class="range-val" id="max-hfr-val">+20 %</span>
+        </div>
+        <div class="slider">
+          <label for="max-elong" title="Rejette une image dont les étoiles sont filées (suivi, vent, choc) : allongement médian des étoiles brillantes, 1 = rondes ; tout à droite = jamais. Modifiable pendant l'empilement">Allongement max</label>
+          <input type="range" id="max-elong" min="110" max="200" step="5" value="140">
+          <span class="range-val" id="max-elong-val">1,40</span>
+        </div>
+        <canvas id="quality-plot" class="quality-plot" title="HFR de chaque image (points) et limite de rejet (tirets) ; plein = empilée, creux = rejetée"></canvas>
+      </div>
+    </details>
+
+    <details class="section" open>
+      <summary>Source</summary>
+      <div class="section-body">
+        <div class="field wide">
+          <label for="dng-files" title="Rejoue une série de fichiers locaux (DNG rpicam-still, FITS brut Bayer, mono ou RGB) à la place de la caméra (lus dans le navigateur, rien n'est envoyé au Pi)">Fichiers DNG / FITS <span class="hint">à la place de la caméra</span></label>
+          <div style="display:flex;gap:6px;align-items:center;min-width:0;">
+            <input type="file" id="dng-files" accept=".dng,.fit,.fits,.fts" multiple>
+            <button id="dng-clear" class="hidden" title="Revenir à la caméra" aria-label="Revenir à la caméra">✕</button>
+          </div>
+        </div>
+        <p class="note">Les fichiers sont lus dans le navigateur : rien n'est envoyé au Pi.</p>
+      </div>
+    </details>
+  </aside>
+
+  <!-- ── Image ───────────────────────────────────────────────────────── -->
+  <section class="view" aria-label="Aperçu du stack">
+    <div class="viewport" id="preview-box">
+      <canvas id="stack-canvas"></canvas>
+      <canvas id="live-canvas" hidden></canvas>
+      <canvas id="shape-canvas" style="position:absolute;margin:0;pointer-events:none;z-index:1;" hidden></canvas>
+      <span id="live-chip" class="view-chip" style="position:absolute;left:12px;bottom:12px;z-index:2;max-width:calc(100% - 24px);" hidden></span>
+      <span id="preview-placeholder" class="placeholder">En attente d'images…</span>
+      <div class="view-banner">
+        <div id="gpu-warn" class="warn-box hidden">
+          WebGPU indisponible — calculs sur le processeur (plus lent).<br>
+          <span id="gpu-reason"></span>
+        </div>
+      </div>
+      <div class="view-tools">
+        <button id="btn-live" aria-pressed="false" title="Direct de la caméra avant le lancement, avec l'étirement et les réglages de couleur de la page (demi-résolution, une image par carré de Bayer)">Direct</button>
+        <button id="btn-zoom" aria-pressed="false" title="Taille réelle (1 pixel = 1 pixel) ou ajustée à la fenêtre">1:1</button>
+        <button id="btn-fullscreen" aria-label="Plein écran" title="Plein écran">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="readout">
+      <div class="hist" title="Histogramme de l'image affichée (échelle logarithmique) ; écrêté = part des pixels éclairés qui atteignent le blanc">
+        <canvas id="hist-strip"></canvas>
+        <span id="hist-clip" class="clip"></span>
+      </div>
+      <pre id="stats" class="stats">—</pre>
+    </div>
+  </section>
+
+  <!-- ── Rendu et séquence ───────────────────────────────────────────── -->
+  <aside class="panel panel-right" aria-label="Rendu et séquence">
+    <div class="tabs" role="tablist">
+      <button role="tab" class="tab-capture" data-tab="capture" aria-selected="false">Capture</button>
+      <button role="tab" data-tab="render" aria-selected="true">Rendu</button>
+      <button role="tab" data-tab="sequence" aria-selected="false">Séquence</button>
+    </div>
+    <div class="tab-panels">
+
+      <div class="tab-panel" data-panel="render">
+        <div class="group-title">Étirement</div>
+        <div class="field">
+          <label for="stretch-mode" title="Auto : noir, balance des blancs et force de la courbe déduits de l'image à chaque aperçu (arcsinh à couleurs préservées). Manuel : réglages historiques.">Mode</label>
+          <select id="stretch-mode">
+            <option value="auto" selected>Auto</option>
+            <option value="manual">Manuel</option>
+          </select>
+        </div>
+        <div id="auto-rows" style="display:flex;flex-direction:column;gap:8px;">
+          <div class="slider">
+            <label for="stretch-target" title="Luminosité du fond de ciel à l'écran. Auto : de 10 % au début, quand le stack est encore bruité, à 18 % quand le bruit a baissé">Fond <span class="hint">luminosité</span></label>
+            <input type="range" id="stretch-target" min="5" max="30" step="1" value="18">
+            <span class="range-val" id="stretch-target-val">auto</span>
+          </div>
+          <div class="field check">
+            <label for="stretch-target-auto">Fond automatique</label>
+            <input type="checkbox" id="stretch-target-auto" checked>
+          </div>
+        </div>
+        <div id="manual-rows" class="hidden" style="display:flex;flex-direction:column;gap:8px;">
+          <div class="slider">
+            <label for="stretch-lo" title="Part des pixels ramenés au noir : jusqu'à 50 % pour assombrir le fond autour d'un petit objet (échelle dilatée vers le bas : fin réglage sous 1 %)">Fond de ciel <span class="hint">percentile noir</span></label>
+            <input type="range" id="stretch-lo" min="0" max="100" step="0.5" value="4.5">
+            <span class="range-val" id="stretch-lo-val">0.1 %</span>
+          </div>
+          <div class="slider">
+            <label for="stretch-beta" title="Force de l'étirement arcsinh, de 1 à 1000 (échelle logarithmique) : plus β est grand, plus les parties faibles remontent sans brûler les brillantes">Arcsinh β <span class="hint">0 = linéaire</span></label>
+            <input type="range" id="stretch-beta" min="0" max="60" step="1" value="0">
+            <span class="range-val" id="stretch-beta-val">0</span>
+          </div>
+          <div class="slider">
+            <label for="stretch-hi">Point blanc <span class="hint">percentile</span></label>
+            <input type="range" id="stretch-hi" min="90" max="100" step="0.1" value="99.9">
+            <span class="range-val" id="stretch-hi-val">99.9 %</span>
+          </div>
+          <div class="field check">
+            <label for="bg-neutral" title="Égalise le niveau du fond de ciel des trois couleurs à l'affichage (retire la dominante verte ou bleue) ; le FITS reste brut">Fond neutre</label>
+            <input type="checkbox" id="bg-neutral" checked>
+          </div>
+        </div>
+
+        <div class="group-title">Contraste et couleur</div>
+        <div class="slider">
+          <label for="local-contrast" title="Renforce les structures larges (bras, bandes de poussière) sans brûler les zones brillantes ; 0 = désactivé. Auto et Manuel">Contraste local</label>
+          <input type="range" id="local-contrast" min="0" max="150" step="5" value="80">
+          <span class="range-val" id="local-contrast-val">80 %</span>
+        </div>
+        <div class="field check">
+          <label for="remove-green" title="Retire l'excès de vert (SCNR neutre moyen) : dominante verte du capteur ou du ciel ; le FITS reste brut">Retirer le vert</label>
+          <input type="checkbox" id="remove-green" checked>
+        </div>
+        <div class="slider">
+          <label for="saturation">Saturation</label>
+          <input type="range" id="saturation" min="0" max="300" step="5" value="100">
+          <span class="range-val" id="saturation-val">100 %</span>
+        </div>
+        <div class="slider">
+          <label for="obj-sat" title="Renforce la couleur de l'objet seulement (pixels plus clairs que le seuil), sans colorer le bruit du fond ; 0 = désactivé">Couleur objet</label>
+          <input type="range" id="obj-sat" min="0" max="200" step="5" value="0">
+          <span class="range-val" id="obj-sat-val">non</span>
+        </div>
+        <div class="slider">
+          <label for="obj-thr" title="Niveau d'affichage à partir duquel un pixel compte comme objet (0 % = noir, 100 % = blanc) ; transition douce au-dessus">Seuil objet</label>
+          <input type="range" id="obj-thr" min="5" max="80" step="1" value="25">
+          <span class="range-val" id="obj-thr-val">25 %</span>
+        </div>
+
+        <div class="group-title">Finition</div>
+        <div id="fx-manual" class="hidden" style="display:flex;flex-direction:column;gap:6px;">
+          <p class="note">La finition agit sur l'étirement Auto (luminance à couleurs préservées) ; en mode Manuel, seule la compression HDR est disponible.</p>
+          <div class="button-pair"><button id="btn-fx-auto" title="Passe l'étirement en mode Auto ; les réglages Manuel sont conservés">Passer en Auto</button></div>
+        </div>
+        <div id="fx-group" style="display:flex;flex-direction:column;gap:8px;">
+          <div class="field check">
+            <label for="fx-hdr-on" title="Baisse la luminosité à grande échelle des zones brillantes (cœur de galaxie, centre d'une nébuleuse) en gardant leurs détails fins : on peut alors étirer plus fort pour la périphérie">Compression HDR</label>
+            <input type="checkbox" id="fx-hdr-on">
+          </div>
+          <div class="slider fx-amount" data-fx="hdr">
+            <label for="fx-hdr" title="Force de la compression au-dessus de 35 % de luminosité ; 3–5 = point de départ">Force</label>
+            <input type="range" id="fx-hdr" min="0.5" max="10" step="0.5" value="4.5">
+            <span class="range-val" id="fx-hdr-val">4,5</span>
+          </div>
+          <div class="field check">
+            <label for="fx-converge-on" title="Les hautes lumières tendent vers le blanc comme un vrai cœur d'étoile, au lieu de garder une couleur saturée">Cœurs d'étoiles blancs</label>
+            <input type="checkbox" id="fx-converge-on">
+          </div>
+          <div class="field check">
+            <label for="fx-denoise-on" title="Nettoie le grain du fond de ciel (ondelettes, dans l'esprit de VeraLux Silentium) et s'arrête sur le signal : l'objet n'est pas lissé. Calcul GPU si possible">Débruitage du fond</label>
+            <input type="checkbox" id="fx-denoise-on">
+          </div>
+          <div class="slider fx-amount" data-fx="denoise">
+            <label for="fx-denoise" title="Seuil du débruitage : 100 % = 3 σ du bruit de chaque échelle">Force</label>
+            <input type="range" id="fx-denoise" min="5" max="100" step="5" value="60">
+            <span class="range-val" id="fx-denoise-val">60 %</span>
+          </div>
+          <div class="field check">
+            <label for="fx-chroma-on" title="Lisse les taches colorées du bruit (chrominance) sans toucher à la luminosité ; les étoiles et l'objet gardent leur couleur">Bruit de couleur</label>
+            <input type="checkbox" id="fx-chroma-on">
+          </div>
+          <div class="slider fx-amount" data-fx="chroma">
+            <label for="fx-chroma" title="Rayon du lissage de la couleur, en pixels">Rayon</label>
+            <input type="range" id="fx-chroma" min="0.5" max="6" step="0.5" value="1.5">
+            <span class="range-val" id="fx-chroma-val">1,5 px</span>
+          </div>
+          <div class="field check">
+            <label for="fx-detail-on" title="Renforce les détails fins et moyens là où le signal domine le bruit (ondelettes, dans l'esprit de VeraLux Revela), étoiles protégées : pas d'anneaux, pas de grain amplifié. Calcul GPU si possible">Finesse des détails</label>
+            <input type="checkbox" id="fx-detail-on">
+          </div>
+          <div class="slider fx-amount" data-fx="detail">
+            <label for="fx-detail" title="Gain des détails : 100 % = texture × 2,5, structure × 2">Force</label>
+            <input type="range" id="fx-detail" min="5" max="100" step="5" value="50">
+            <span class="range-val" id="fx-detail-val">50 %</span>
+          </div>
+          <div class="field check">
+            <label for="fx-stars-on" title="Atténue et désature les étoiles, ramène au neutre le halo bleu des étoiles brillantes : l'objet ressort mieux du champ. Calcul GPU si possible">Réduction des étoiles</label>
+            <input type="checkbox" id="fx-stars-on">
+          </div>
+          <div class="slider fx-amount" data-fx="stars">
+            <label for="fx-stars" title="Part de la luminosité propre des étoiles retirée">Force</label>
+            <input type="range" id="fx-stars" min="5" max="100" step="5" value="75">
+            <span class="range-val" id="fx-stars-val">75 %</span>
+          </div>
+        </div>
+        <div id="fx-status" class="note">Aucune finition active.</div>
+
+        <div class="group-title">Recadrage</div>
+        <div class="field">
+          <label for="crop-mode" title="Recadre le stack affiché avant tout le reste (étirement, déconvolution, PNG et FITS enregistrés). Les bords couverts par peu d'images (dérive, dithering, séances de plusieurs nuits) sont plus bruités et d'un autre fond : ils faussent l'étirement automatique. Automatique : plus grand rectangle couvert par au moins 90 % des images, suivi pendant l'empilement. Modifiable à tout moment, le stack lui-même n'est pas touché">Recadrer</label>
+          <select id="crop-mode">
+            <option value="auto">Bords mal couverts</option>
+            <option value="manual">Rectangle tracé</option>
+            <option value="off">Image entière</option>
+          </select>
+        </div>
+        <div class="button-pair">
+          <button type="button" id="btn-crop-draw" aria-pressed="false" title="Puis sur l'aperçu du stack : tracer le rectangle à garder (Échap pour annuler). Passe en « Rectangle tracé »">✛ Tracer</button>
+        </div>
+        <div id="crop-status" class="note">—</div>
+
+        <div class="group-title">Réseaux appris</div>
+        <div class="field check">
+          <label for="npu-on" title="Débruite le stack affiché avec le réseau appris de la Multicam A7S (séances au télescope, capteurs couleur en RAW) : bruit du fond divisé par 1,5 à 2,5, flux et couleur des étoiles gardés. Calculé dans ce navigateur (carte graphique par WebGPU, sinon processeur, plus lent) ; le premier calcul charge le moteur et le modèle (~30 Mo, gardés en cache). Recalculé à chaque aperçu ; le FITS reste brut">Débruiter le stack affiché</label>
+          <input type="checkbox" id="npu-on">
+        </div>
+        <div class="field check">
+          <label for="npu-stars" title="Retire les étoiles du stack affiché avec le réseau appris de la Multicam A7S (étoiles synthétiques : aigrettes, coma, chromatisme, halos) ; galaxies et nébuleuses gardées. Calculé dans ce navigateur. Recalculé à chaque aperçu ; le FITS reste brut">Retirer les étoiles</label>
+          <input type="checkbox" id="npu-stars">
+        </div>
+        <div class="field check" id="star-mix-k">
+          <label for="npu-clean" title="Efface les restes d'étoiles de l'image sans étoiles : petits creux bordés d'un liseré coloré, restes de halo des étoiles brillantes, pixels chauds isolés. Seulement aux positions des étoiles et là où il reste un vrai écart au fond local ; la nébuleuse plus large que l'étoile est gardée (calcul dans le navigateur, 1 à 3 s de plus en 1080p)">Nettoyer les résidus</label>
+          <input type="checkbox" id="npu-clean" checked>
+        </div>
+        <div class="slider" id="star-mix-a">
+          <label for="star-amount" title="Étoiles remises sur l'image sans étoiles (étirée par les réglages de la page) : 0 = image sans étoiles, 100 % = toutes, moins = étoiles réduites. Sans recalcul">Étoiles remises</label>
+          <input type="range" id="star-amount" min="0" max="150" step="5" value="100">
+          <span class="range-val" id="star-amount-val">100 %</span>
+        </div>
+        <div class="slider" id="star-mix-s">
+          <label for="star-stretch" title="Étirement des étoiles remises, rapporté à celui de l'image d'origine : ×1 = étoiles telles qu'avec l'étirement automatique de l'image complète, à gauche plus linéaire (étoiles plus petites, cœurs colorés), à droite plus fort (étoiles faibles visibles, plus grosses). Indépendant de l'étirement de la nébuleuse">Étirement des étoiles</label>
+          <input type="range" id="star-stretch" min="0" max="100" step="1" value="50">
+          <span class="range-val" id="star-stretch-val">×1</span>
+        </div>
+        <div class="slider" id="star-mix-c">
+          <label for="star-coma" title="Corrige la coma (et les autres déformations des étoiles qui varient dans le champ : tilt, astigmatisme), et réaligne le rouge et le bleu sur le vert (chromatisme latéral, dispersion atmosphérique), sur la couche d'étoiles seule, comme la Multicam A7S : forme des étoiles mesurée par zone (6×4), chaque zone ramenée à la forme ronde de la zone la plus nette. La nébuleuse n'est pas touchée. 0 = désactivé. Calculé dans ce navigateur (convolutions sur la carte graphique par WebGPU, ≈ 2 s de plus en 1080p, 4,5 s en 4K) à chaque changement">Corriger la coma</label>
+          <input type="range" id="star-coma" min="0" max="100" step="10" value="0">
+          <span class="range-val" id="star-coma-val">non</span>
+        </div>
+        <div class="field check">
+          <label for="npu-grad" title="Retire le gradient du stack affiché (pollution lumineuse, Lune, vignetage) avec le réseau appris de la Multicam A7S : distingue un gradient d'un objet étendu faible (halo de galaxie, nébulosité), puis surface lisse (polynôme de degré 3). Calculé dans ce navigateur, en premier (≈ 0,3 s en 1080p, 1,3 s en 4K). Recalculé à chaque aperçu ; le FITS reste brut">Retirer le gradient</label>
+          <input type="checkbox" id="npu-grad">
+        </div>
+        <div id="npu-status" class="note">Désactivé.</div>
+
+        <div class="group-title">Forme des étoiles</div>
+        <div class="field check">
+          <label for="shape-on" title="Superpose à l'aperçu la forme moyenne des étoiles par zone (grille 8×5) : traits jaunes = allongement et son orientation, flèches magenta = queue des étoiles (décalage du barycentre par rapport au cœur, ×40), chiffres verts = taille (px), croix = centre optique estimé. Coma : flèches vers l'extérieur, plus longues aux bords ; tilt : un côté plus gros ; suivi : traits parallèles partout. Mesuré dans le navigateur à chaque aperçu, rien n'est modifié dans l'image">Carte de forme</label>
+          <input type="checkbox" id="shape-on">
+        </div>
+        <div id="shape-status" class="note">Désactivée.</div>
+
+        <div class="group-title">Déconvolution</div>
+        <div class="field check">
+          <label for="deconv-on" title="Affiche le stack déconvolué (une fois calculé) ; décoché = stack brut. Les trois derniers réglages agissent sans recalcul">Appliquer</label>
+          <input type="checkbox" id="deconv-on" checked>
+        </div>
+        <div class="button-pair">
+          <button id="btn-deconv" title="Richardson-Lucy sur la luminance, flou (PSF) mesuré sur les étoiles du stack ; à relancer après de nouvelles images">Déconvoluer</button>
+        </div>
+        <div id="deconv-status" class="note">Pas encore calculée.</div>
+        <div class="slider">
+          <label for="deconv-iter" title="Nombre d'itérations : plus = plus de détail, mais plus de bruit et d'artefacts (recalcul)">Itérations</label>
+          <input type="range" id="deconv-iter" min="5" max="100" step="5" value="30">
+          <span class="range-val" id="deconv-iter-val">30</span>
+        </div>
+        <div class="slider">
+          <label for="deconv-psf" title="Taille du flou corrigé, en % de celui mesuré sur les étoiles (HFR) ; au-delà de 100 % : surcorrection (recalcul)">Taille PSF</label>
+          <input type="range" id="deconv-psf" min="50" max="150" step="5" value="85">
+          <span class="range-val" id="deconv-psf-val">85 %</span>
+        </div>
+        <div class="slider">
+          <label for="deconv-ring" title="Limite l'assombrissement autour des structures (anneaux sombres de la déconvolution) ; 100 % = la déconvolution ne fait que rehausser, 0 = aucune limite">Anti-anneaux</label>
+          <input type="range" id="deconv-ring" min="0" max="100" step="5" value="50">
+          <span class="range-val" id="deconv-ring-val">50 %</span>
+        </div>
+        <div class="slider">
+          <label for="deconv-noise" title="N'applique la déconvolution que là où le signal dépasse ce nombre de σ du bruit : le fond ne grainne pas ; 0 = partout">Protection fond</label>
+          <input type="range" id="deconv-noise" min="0" max="20" step="1" value="5">
+          <span class="range-val" id="deconv-noise-val">5 σ</span>
+        </div>
+        <div class="slider">
+          <label for="deconv-stars" title="Laisse intactes les étoiles plus brillantes que cette part du pic de l'image (cœur écrêté : anneaux clairs et sombres) ; 0 = aucune protection">Étoiles brillantes</label>
+          <input type="range" id="deconv-stars" min="0" max="50" step="1" value="20">
+          <span class="range-val" id="deconv-stars-val">20 %</span>
+        </div>
+        <p class="note">Le FITS reste brut : l'étirement n'agit que sur l'aperçu et le PNG.</p>
+      </div>
+
+      <div class="tab-panel" data-panel="sequence" hidden>
+        <p class="note">Cumule un nombre fixe d'images avec un gain et une exposition dédiés, puis s'arrête.</p>
+        <div class="field">
+          <label for="seq-count">Images à cumuler</label>
+          <input type="number" id="seq-count" min="1" max="9999" value="30">
+        </div>
+        <div class="field">
+          <label for="seq-gain">Gain</label>
+          <input type="number" id="seq-gain" min="1" max="64" step="0.5" value="8">
+        </div>
+        <div class="field">
+          <label for="seq-expo">Exposition <span class="hint">ms</span></label>
+          <input type="number" id="seq-expo" min="0.1" max="10000" step="0.1" value="1000">
+        </div>
+        <div class="button-pair">
+          <button id="btn-seq-start" class="btn-primary">Lancer la séquence</button>
+          <button id="btn-seq-stop" class="btn-danger hidden">Arrêter la séquence</button>
+        </div>
+        <div class="progress-bar hidden" id="seq-progress-bar">
+          <div class="progress-fill" id="seq-progress-fill"></div>
+          <span class="progress-label" id="seq-progress-label">0 / 0</span>
+        </div>
+        <div id="seq-status" class="seq-status">—</div>
+      </div>
+
+    </div>
+  </aside>
+</div>
+
+<footer class="statusbar" aria-label="État">
+  <span data-status="source">Source <b>Caméra</b></span>
+  <span data-status="seen">Reçues <b>0</b></span>
+  <span data-status="kept">Empilées <b>0</b></span>
+  <span data-status="rate">Cadence <b>—</b></span>
+  <span class="spacer"></span>
+  <span data-status="gpu">Calcul <b>—</b></span>
+  <span data-status="pi-temp">Pi <b>—</b></span>
+  <span data-status="pi-power">Alimentation <b>—</b></span>
+</footer>
+
+<script src="/static/sensor_zone.js"></script>
+<script type="module">
+import { initShell } from './ui_shell.js';
+import { HistogramStrip, StatusBar } from './ui_widgets.js';
+import { StreamingStacker } from './stacker.js';
+import { StackNets } from './nets_client.js';
+import { measureShapeMap, drawShapeMap, describeShapeMap } from './star_shape.js';
+import { LivePreview } from './lucky_live.js';
+import { DngFileSource } from './dng_file_source.js';
+import { FitsFileSource } from './fits_file_source.js';
+import { detectGpu, ControlWs, savePng, saveFits, formatDate, wsUrl,
+         fillModeSelect, fillRoiSelect, parseRoi, ROI_CHOICES } from './ui_common.js';
+
+const WS_RAW = wsUrl('/ws/raw');
+
+const canvas         = document.getElementById('stack-canvas');
+const placeholder    = document.getElementById('preview-placeholder');
+const elStatus       = document.getElementById('ws-status');
+const elStats        = document.getElementById('stats');
+const elGain         = document.getElementById('gain-input');
+const elExpo         = document.getElementById('expo-input');
+const elSync         = document.getElementById('sync-camera');
+const elStretchLo    = document.getElementById('stretch-lo');
+const elStretchLoVal = document.getElementById('stretch-lo-val');
+const elStretchBeta  = document.getElementById('stretch-beta');
+const elStretchBetaVal = document.getElementById('stretch-beta-val');
+const elStretchHi    = document.getElementById('stretch-hi');
+const elStretchHiVal = document.getElementById('stretch-hi-val');
+const btnStart       = document.getElementById('btn-start');
+const btnStop        = document.getElementById('btn-stop');
+const btnReset       = document.getElementById('btn-reset');
+const btnSavePng     = document.getElementById('btn-save-png');
+const btnSaveFits    = document.getElementById('btn-save-fits');
+const elSeqCount     = document.getElementById('seq-count');
+const elSeqGain      = document.getElementById('seq-gain');
+const elSeqExpo      = document.getElementById('seq-expo');
+const btnSeqStart    = document.getElementById('btn-seq-start');
+const btnSeqStop     = document.getElementById('btn-seq-stop');
+const elSeqProgress  = document.getElementById('seq-progress-bar');
+const elSeqFill      = document.getElementById('seq-progress-fill');
+const elSeqLabel     = document.getElementById('seq-progress-label');
+const elSeqStatus    = document.getElementById('seq-status');
+
+let stacker     = null;
+
+// Pause : l'empilement s'arrête, le stack et les réglages restent actifs ;
+// pose ou gain changés pendant la pause -> images ignorées à la reprise
+const btnPause = document.getElementById('btn-pause');
+let pauseChanged = false, statusBeforePause = null;
+function showPause() {
+    const p = !!stacker?.paused;
+    btnPause.querySelector('svg').innerHTML = p ? '<path d="M7 4l13 8-13 8z"/>'
+        : '<rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>';
+    btnPause.querySelector('span').textContent = p ? 'Reprendre' : 'Pause';
+    btnPause.classList.toggle('btn-primary', p);
+}
+btnPause.addEventListener('click', () => {
+    if (!stacker) return;
+    if (!stacker.paused) {
+        stacker.pause();
+        pauseChanged = false;
+        statusBeforePause = { cls: elStatus.className, text: elStatus.textContent };
+        elStatus.className = 'badge connecting';
+        elStatus.textContent = 'En pause';
+    } else {
+        stacker.resume({ flush: pauseChanged ? 3 : 0 });
+        if (statusBeforePause) { elStatus.className = statusBeforePause.cls; elStatus.textContent = statusBeforePause.text; }
+    }
+    showPause();
+});
+// Stack arrêté, gardé pour l'affichage : les réglages d'image (étirement,
+// saturation, fond neutre) et les exports restent actifs après ■ Arrêter.
+let lastStacker = null;
+// Direct avant lancement : rendu par un stacker non démarré (liveView), qui
+// reçoit les réglages d'affichage tant que le direct est montré.
+let liveView    = null;
+let liveShown   = false;
+const view = () => stacker ?? (liveShown ? liveView : lastStacker);
+let seqRunning  = false;
+
+let seqTarget   = 0;
+let seqStart    = 0;
+let seqGainSave = null;
+let seqExpoSave = null;
+
+// GPU check
+
+// Histogramme de l'image affichée et barre d'état
+const histStrip = new HistogramStrip(canvas, document.getElementById('hist-strip'), document.getElementById('hist-clip'));
+histStrip.start();
+const sbar = new StatusBar();
+sbar.watchHealth();
+const frameRate = sbar.rateMeter();
+let liveSeen = 0;   // images reçues depuis Démarrer
+function updateStatusBar() {
+    const kept = view()?.stackedCount ?? 0;
+    const fr = (n) => n.toLocaleString('fr-FR');
+    sbar.set('seen', fr(liveSeen));
+    sbar.set('kept', fr(kept));
+    const r = stacker ? frameRate.value() : 0;
+    sbar.set('rate', r > 0 ? `${r.toFixed(2).replace('.', ',')} i/s` : '—');
+}
+setInterval(updateStatusBar, 1000);
+
+detectGpu().then(({ ok, reason, name, emulated }) => {
+    sbar.set('gpu', ok ? (name || 'GPU') : 'processeur', ok ? null : 'warn');
+    if (!ok) {
+        document.getElementById('gpu-warn').classList.remove('hidden');
+        document.getElementById('gpu-reason').textContent = reason;
+    }
+});
+
+// Camera WS
+const ctrlWs = new ControlWs();
+ctrlWs.onStatus = (msg) => {
+    if (msg.raw_modes_info) fillModes(msg.raw_modes_info, msg.raw_mode);
+    else if (msg.cmd === 'ack' && msg.raw_mode) ctrlWs.requestStatus();   // mode changé : dimensions à jour
+    if (msg.gain !== undefined) elGain.value = parseFloat(msg.gain).toFixed(1);
+    if (msg.exposure_ms !== undefined) elExpo.value = parseFloat(msg.exposure_ms).toFixed(1);
+    elStatus.className   = 'badge connected';
+    elStatus.textContent = 'Connecté';
+};
+ctrlWs.onError = () => {
+    elStatus.className   = 'badge disconnected';
+    elStatus.textContent = 'WS erreur';
+};
+ctrlWs.connect();
+
+// Alignement : choisi au démarrage (grisé pendant l'empilement)
+const elAlign = document.getElementById('align-toggle');
+
+// Tri des images : HFR (relatif aux meilleures vues) et allongement (absolu),
+// modifiables pendant l'empilement ; graphe des HFR par image
+const elMaxHfr = document.getElementById('max-hfr');
+const elMaxElong = document.getElementById('max-elong');
+const elQPlot = document.getElementById('quality-plot');
+const qualityHist = [];   // { hfr, limit, accepted, quality } par image
+const elQualityOn = document.getElementById('quality-on');
+const elLineReject = document.getElementById('line-reject');
+const elRowBanding = document.getElementById('row-banding');
+const qualityOpts = () => ({
+    ...(elQualityOn.checked ? {
+        maxHfrRatio: parseInt(elMaxHfr.value) / 100,
+        maxElong: elMaxElong.value === elMaxElong.max ? 0 : parseInt(elMaxElong.value) / 100,
+    } : { maxHfrRatio: 0, maxElong: 0 }),
+    lineReject: elLineReject.checked,
+    rowBanding: elRowBanding.checked,
+});
+function showQualityOpts() {
+    document.getElementById('max-hfr-val').textContent = elMaxHfr.value === '0' ? 'non' : `+${elMaxHfr.value} %`;
+    document.getElementById('max-elong-val').textContent = elMaxElong.value === elMaxElong.max
+        ? 'non' : (parseInt(elMaxElong.value) / 100).toFixed(2).replace('.', ',');
+}
+for (const [el, key] of [[elMaxHfr, 'maxHfr'], [elMaxElong, 'maxElong']]) {
+    try { const v = localStorage.getItem('live.' + key); if (v != null) el.value = v; } catch {}
+    el.addEventListener('input', () => {
+        try { localStorage.setItem('live.' + key, el.value); } catch {}
+        showQualityOpts();
+        view()?.setStarOptions(qualityOpts());
+    });
+}
+try { if (localStorage.getItem('live.qualityOn') === '0') elQualityOn.checked = false; } catch {}
+function showQualityOn() { elMaxHfr.disabled = elMaxElong.disabled = !elQualityOn.checked; }
+elQualityOn.addEventListener('change', () => {
+    try { localStorage.setItem('live.qualityOn', elQualityOn.checked ? '1' : '0'); } catch {}
+    showQualityOn();
+    view()?.setStarOptions(qualityOpts());
+});
+// 'lineRepair' : la case ne réparait pas les lignes autrefois (simple rejet,
+// clé 'lineReject') ; nouvelle clé pour repartir de la valeur par défaut
+for (const [el, key] of [[elLineReject, 'lineRepair'], [elRowBanding, 'rowBanding']]) {
+    try { if (localStorage.getItem('live.' + key) === '0') el.checked = false; } catch {}
+    el.addEventListener('change', () => {
+        try { localStorage.setItem('live.' + key, el.checked ? '1' : '0'); } catch {}
+        view()?.setStarOptions(qualityOpts());
+    });
+}
+showQualityOn();
+showQualityOpts();
+function pushQuality(r) {
+    if (!r || !Number.isFinite(r.hfr)) return;
+    const quality = !r.accepted && /floues|filées/.test(r.reason ?? '');
+    qualityHist.push({ hfr: r.hfr, limit: r.hfrLimit ?? null, accepted: r.accepted, quality });
+    if (qualityHist.length > 300) qualityHist.shift();
+    drawQuality();
+}
+function drawQuality() {
+    const c = elQPlot, dpr = window.devicePixelRatio || 1;
+    const W = c.clientWidth, H = c.clientHeight;
+    if (!W || !H) return;
+    c.width = Math.round(W * dpr); c.height = Math.round(H * dpr);
+    const ctx = c.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    const css = getComputedStyle(document.documentElement);
+    const col = (v) => css.getPropertyValue(v).trim();
+    ctx.font = `10px ${col('--mono')}`;
+    ctx.fillStyle = col('--muted');
+    if (!qualityHist.length) { ctx.fillText('HFR par image', 4, 12); return; }
+    const vals = qualityHist.flatMap((q) => q.limit ? [q.hfr, q.limit] : [q.hfr]);
+    let lo = Math.min(...vals), hi = Math.max(...vals);
+    if (hi - lo < 1) { lo -= 0.5; hi += 0.5; }
+    const pad = 0.08 * (hi - lo); lo -= pad; hi += pad;
+    const n = qualityHist.length, x = (i) => 6 + (W - 12) * (n > 1 ? i / (n - 1) : 0.5);
+    const y = (v) => H - 4 - (H - 18) * (v - lo) / (hi - lo);
+    ctx.fillText(`HFR ${hi.toFixed(1)}`, 4, 10);
+    ctx.fillText(lo.toFixed(1), 4, H - 3);
+    ctx.strokeStyle = col('--warn'); ctx.setLineDash([4, 3]); ctx.lineWidth = 1;
+    ctx.beginPath();
+    let on = false;
+    qualityHist.forEach((q, i) => {
+        if (q.limit == null) { on = false; return; }
+        on ? ctx.lineTo(x(i), y(q.limit)) : ctx.moveTo(x(i), y(q.limit));
+        on = true;
+    });
+    ctx.stroke(); ctx.setLineDash([]);
+    qualityHist.forEach((q, i) => {
+        ctx.beginPath(); ctx.arc(x(i), y(q.hfr), 2.2, 0, 2 * Math.PI);
+        if (q.accepted) { ctx.fillStyle = col('--good'); ctx.fill(); }
+        else { ctx.strokeStyle = col(q.quality ? '--bad' : '--muted'); ctx.stroke(); }
+    });
+}
+new ResizeObserver(drawQuality).observe(elQPlot);
+
+// Couleur de l'objet (saturation sélective) et déconvolution : réglages
+// mémorisés ; tout est désactivable (0 = non, case Appliquer)
+const elObjSat = document.getElementById('obj-sat'), elObjThr = document.getElementById('obj-thr');
+const elDeconvOn = document.getElementById('deconv-on'), btnDeconv = document.getElementById('btn-deconv');
+const elDeconvStatus = document.getElementById('deconv-status');
+// Réseaux de la Multicam A7S sur l'empilement affiché, calculés dans le
+// navigateur (stackdn_onnx.js) ; choix gardés d'une visite à l'autre
+const elNpuOn = document.getElementById('npu-on'), elNpuStatus = document.getElementById('npu-status');
+const elNpuStars = document.getElementById('npu-stars'), elNpuGrad = document.getElementById('npu-grad');
+try { elNpuOn.checked = localStorage.getItem('live.npuOn') === '1'; } catch {}
+try { elNpuStars.checked = localStorage.getItem('live.npuStars') === '1'; } catch {}
+try { elNpuGrad.checked = localStorage.getItem('live.npuGrad') === '1'; } catch {}
+let npuAvailable = null, starsAvailable = null, gradAvailable = null, npuBackend = null;
+StackNets.probe().catch(() => ({})).then((a) => {
+    npuAvailable = !!a.available; starsAvailable = !!a.starless; gradAvailable = !!a.gradient;
+    if (npuAvailable || starsAvailable || gradAvailable) npuBackend = { stack: new StackNets() };
+    const v = npuView();
+    if (v) applyNpu(v, false);
+    showNpuState();
+});
+// le direct (avant lancement) n'est pas traité : seulement un empilement
+const npuView = () => { const v = view(); return v && v !== liveView ? v : null; };
+const NPU_EP = { webgpu: 'WebGPU', wasm: 'processeur' };
+function showNpuState() {
+    elNpuOn.disabled = npuAvailable === false;
+    elNpuStars.disabled = starsAvailable === false;
+    elNpuGrad.disabled = gradAvailable === false;
+    if (npuAvailable === false && starsAvailable === false && gradAvailable === false) {
+        elNpuStatus.textContent = 'Modèles absents (opt/minicam/web/onnx, web/ort).'; return;
+    }
+    const v = npuView(), st = v?.npuState ?? (elNpuOn.checked || elNpuStars.checked || elNpuGrad.checked ? 'stale' : 'off');
+    const i = v?.npuInfo;
+    elNpuStatus.textContent = {
+        off: 'Désactivé.',
+        unavailable: 'Seulement pour un capteur couleur en RAW (mosaïque Bayer).',
+        busy: 'Calcul en cours dans le navigateur…',
+        stale: 'En attente du prochain aperçu.',
+        error: `Erreur : ${i?.error ?? '?'}`,
+        ready: (() => {
+            const parts = [];
+            if (i?.gradient) parts.push(i.gradient.ignore ? 'gradient ignoré (ciel nul)'
+                : `gradient ${(100 * i.gradient.amplitude).toFixed(0)} % du ciel retiré`);
+            if (i?.starless?.ms) parts.push(`étoiles : réseau ${i.starless.ms.npu} ms`);
+            if (i?.clean) parts.push(`résidus nettoyés (${i.clean.pixels} % des pixels, ${i.clean.ms} ms)`);
+            if (i?.coma) parts.push(i.coma.applied ? `coma corrigée (${i.coma.stars} étoiles mesurées${i.coma.chroma?.applied ? ', couleurs réalignées' : ''}, ${i.coma.ms} ms)`
+                                                   : `coma non corrigée : ${i.coma.reason}`);
+            if (i?.ms) parts.push(`débruitage : réseau ${i.ms.npu} ms`);
+            return parts.length ? `Fait (${NPU_EP[i.engine] ?? i.engine}) : ${parts.join(', ')}, total ${(i.totalMs / 1000).toFixed(1)} s.` : 'Fait.';
+        })(),
+    }[st] ?? st;
+}
+function applyNpu(s, listen = true) {
+    s.setNpuBackend(npuBackend);
+    s.setNpuDenoise(!!npuBackend && elNpuOn.checked && npuAvailable !== false);
+    s.setNpuStarless(!!npuBackend && elNpuStars.checked && starsAvailable !== false);
+    s.setStarMix(starMix());
+    s.setNpuGradient(!!npuBackend && elNpuGrad.checked && gradAvailable !== false);
+    s.setNpuClean(elNpuClean.checked);
+    s.setNpuComa(starComa());
+    if (listen) s.addEventListener('npu', showNpuState);
+}
+elNpuOn.addEventListener('change', () => {
+    try { localStorage.setItem('live.npuOn', elNpuOn.checked ? '1' : '0'); } catch {}
+    npuView()?.setNpuDenoise(!!npuBackend && elNpuOn.checked);
+    showNpuState();
+});
+elNpuStars.addEventListener('change', () => {
+    try { localStorage.setItem('live.npuStars', elNpuStars.checked ? '1' : '0'); } catch {}
+    npuView()?.setNpuStarless(!!npuBackend && elNpuStars.checked);
+    showNpuState();
+});
+elNpuGrad.addEventListener('change', () => {
+    try { localStorage.setItem('live.npuGrad', elNpuGrad.checked ? '1' : '0'); } catch {}
+    npuView()?.setNpuGradient(!!npuBackend && elNpuGrad.checked);
+    showNpuState();
+});
+// Nettoyage des résidus d'étoiles, coché par défaut
+const elNpuClean = document.getElementById('npu-clean');
+try { elNpuClean.checked = localStorage.getItem('live.npuClean') !== '0'; } catch {}
+elNpuClean.addEventListener('change', () => {
+    try { localStorage.setItem('live.npuClean', elNpuClean.checked ? '1' : '0'); } catch {}
+    npuView()?.setNpuClean(elNpuClean.checked);
+    showNpuState();
+});
+// Carte de forme des étoiles (star_shape.js) : mesurée sur le dernier aperçu,
+// au plus une fois par seconde, dessinée sur un canevas posé sur l'aperçu
+const elShapeOn = document.getElementById('shape-on'), elShapeStatus = document.getElementById('shape-status');
+const shapeCanvas = document.getElementById('shape-canvas');
+try { elShapeOn.checked = localStorage.getItem('live.shapeOn') === '1'; } catch {}
+let shapeSnap = null, shapeMap = null, shapeBusyUntil = 0, shapeTimer = null;
+function placeShape() {
+    const target = liveShown ? liveCanvas : canvas;
+    const show = elShapeOn.checked && !!shapeMap && !target.hidden && target.clientWidth > 0;
+    shapeCanvas.hidden = !show;
+    if (!show) return;
+    Object.assign(shapeCanvas.style, { left: `${target.offsetLeft}px`, top: `${target.offsetTop}px`,
+                                       width: `${target.clientWidth}px`, height: `${target.clientHeight}px` });
+}
+function updateShape() {
+    if (!elShapeOn.checked) { shapeMap = null; placeShape(); elShapeStatus.textContent = 'Désactivée.'; return; }
+    const snap = view()?.lastSnapshot;
+    if (!snap?.data) { shapeMap = null; placeShape(); elShapeStatus.textContent = 'En attente d’un aperçu.'; return; }
+    if (snap === shapeSnap) { placeShape(); return; }
+    const now = performance.now();
+    if (now < shapeBusyUntil) {           // regroupe les aperçus rapprochés (direct)
+        clearTimeout(shapeTimer);
+        shapeTimer = setTimeout(updateShape, shapeBusyUntil - now);
+        return;
+    }
+    shapeSnap = snap;
+    const rgba = snap.data.length === 4 * snap.width * snap.height ? snap.data : null;
+    if (!rgba) { elShapeStatus.textContent = 'Image non mesurable (format).'; return; }
+    shapeMap = measureShapeMap(rgba, snap.width, snap.height);
+    shapeBusyUntil = performance.now() + Math.max(1000, 3 * shapeMap.ms);
+    drawShapeMap(shapeCanvas, shapeMap);
+    elShapeStatus.textContent = describeShapeMap(shapeMap);
+    placeShape();
+}
+elShapeOn.addEventListener('change', () => {
+    try { localStorage.setItem('live.shapeOn', elShapeOn.checked ? '1' : '0'); } catch {}
+    shapeSnap = null;
+    updateShape();
+});
+new ResizeObserver(placeShape).observe(canvas);
+new ResizeObserver(placeShape).observe(document.getElementById('live-canvas'));
+document.getElementById('btn-zoom').addEventListener('click', () => requestAnimationFrame(placeShape));
+// Recadrage de l'aperçu (stack_crop.js, Stacker.setCrop) ; rectangle tracé
+// sur l'aperçu, en pixels de l'image entière
+const elCropMode = document.getElementById('crop-mode'), btnCropDraw = document.getElementById('btn-crop-draw');
+const elCropStatus = document.getElementById('crop-status');
+let cropRect = null;
+try { elCropMode.value = localStorage.getItem('live.cropMode') ?? 'auto'; } catch {}
+try { cropRect = JSON.parse(localStorage.getItem('live.cropRect') ?? 'null'); } catch {}
+if (!elCropMode.value) elCropMode.value = 'auto';
+const cropOpts = () => ({ mode: elCropMode.value === 'manual' && !cropRect ? 'off' : elCropMode.value, rect: cropRect });
+function showCropState() {
+    const c = view()?.cropInfo;
+    if (!c) { elCropStatus.textContent = elCropMode.value === 'manual' && !cropRect ? 'Tracer un rectangle sur l’aperçu.' : '—'; return; }
+    const r = c.rect;
+    elCropStatus.textContent = r
+        ? `${r.w}×${r.h} gardés sur ${c.fullWidth}×${c.fullHeight} (${Math.round(100 * r.w * r.h / (c.fullWidth * c.fullHeight))} %), à ${r.x}, ${r.y}`
+        : c.mode === 'auto' ? (c.reason === 'small'
+            ? `Image entière (${c.fullWidth}×${c.fullHeight}) : zone couverte par 90 % des images trop petite (moins du quart), tracer un rectangle si besoin.`
+            : `Image entière (${c.fullWidth}×${c.fullHeight}) : bords bien couverts.`)
+        : c.mode === 'manual' ? 'Tracer un rectangle sur l’aperçu.' : `Image entière (${c.fullWidth}×${c.fullHeight}).`;
+}
+elCropMode.addEventListener('change', () => {
+    try { localStorage.setItem('live.cropMode', elCropMode.value); } catch {}
+    view()?.setCrop(cropOpts());
+    showCropState();
+});
+{
+    const box = document.getElementById('preview-box');
+    const band = document.createElement('div');
+    band.style.cssText = 'position:fixed;display:none;border:2px solid #fc3;pointer-events:none;z-index:1000';
+    document.body.appendChild(band);
+    let drawing = false, start = null;
+    const setDrawing = (on) => {
+        drawing = on;
+        btnCropDraw.setAttribute('aria-pressed', on ? 'true' : 'false');
+        btnCropDraw.classList.toggle('btn-primary', on);
+        box.style.cursor = on ? 'crosshair' : '';
+        box.style.touchAction = on ? 'none' : '';
+        // pendant le tracé, l'image entière est affichée (on peut aussi agrandir le cadre)
+        if (on) {
+            const ok = !!view()?.cropInfo && !liveShown;
+            if (ok) view().setCrop({ mode: 'off' });
+            elCropStatus.textContent = ok ? 'Tracer le rectangle à garder sur l’image entière (Échap pour annuler).'
+                                          : 'Pas de stack affiché : lancer ou rejouer un empilement.';
+        } else {
+            band.style.display = 'none'; start = null;
+            view()?.setCrop(cropOpts());
+            showCropState();
+        }
+    };
+    btnCropDraw.addEventListener('click', () => setDrawing(!drawing));
+    addEventListener('keydown', (e) => { if (drawing && e.key === 'Escape') setDrawing(false); });
+    // écran → pixels de l'image entière (l'aperçu montre le cadre courant)
+    const toFull = (e, c, el) => {
+        const r = el.getBoundingClientRect(), cr = c.rect ?? { x: 0, y: 0, w: c.fullWidth, h: c.fullHeight };
+        return { x: cr.x + (e.clientX - r.left) / r.width * cr.w, y: cr.y + (e.clientY - r.top) / r.height * cr.h };
+    };
+    const grab = (e) => { e.stopPropagation(); e.preventDefault(); };
+    box.addEventListener('pointerdown', (e) => {
+        if (!drawing) return;
+        grab(e);
+        const c = view()?.cropInfo;
+        if (!c || liveShown) return;
+        box.setPointerCapture(e.pointerId);
+        start = { x: e.clientX, y: e.clientY, c };
+    }, true);
+    box.addEventListener('pointermove', (e) => {
+        if (!drawing || !start) return;
+        grab(e);
+        Object.assign(band.style, { display: 'block', left: Math.min(start.x, e.clientX) + 'px', top: Math.min(start.y, e.clientY) + 'px',
+            width: Math.abs(e.clientX - start.x) + 'px', height: Math.abs(e.clientY - start.y) + 'px' });
+    }, true);
+    box.addEventListener('pointerup', (e) => {
+        if (!drawing || !start) return;
+        grab(e);
+        const s0 = start;
+        start = null;
+        band.style.display = 'none';
+        if (Math.abs(e.clientX - s0.x) < 8 || Math.abs(e.clientY - s0.y) < 8) return;   // clic : on reste en tracé
+        const p = toFull({ clientX: s0.x, clientY: s0.y }, s0.c, canvas), q = toFull(e, s0.c, canvas);
+        cropRect = { x: Math.min(p.x, q.x), y: Math.min(p.y, q.y), w: Math.abs(q.x - p.x), h: Math.abs(q.y - p.y) };
+        try { localStorage.setItem('live.cropRect', JSON.stringify(cropRect)); localStorage.setItem('live.cropMode', 'manual'); } catch {}
+        elCropMode.value = 'manual';
+        setDrawing(false);
+    }, true);
+    for (const t of ['click', 'dblclick']) box.addEventListener(t, (e) => { if (drawing) grab(e); }, true);
+}
+
+const dcEl = Object.fromEntries(['iter', 'psf', 'ring', 'noise', 'stars']
+    .map((k) => [k, document.getElementById('deconv-' + k)]));
+const keep = (el, key) => {
+    try { const v = localStorage.getItem('live.' + key); if (v != null) el.value = v; } catch {}
+    el.addEventListener('input', () => { try { localStorage.setItem('live.' + key, el.value); } catch {} });
+};
+keep(elObjSat, 'objSat'); keep(elObjThr, 'objThr');
+// Recomposition des étoiles (retrait des étoiles)
+const elStarAmount = document.getElementById('star-amount'), elStarStretch = document.getElementById('star-stretch');
+keep(elStarAmount, 'starAmount'); keep(elStarStretch, 'starStretch2');
+function starMix() {
+    const k = Math.pow(10, (+elStarStretch.value - 50) / 50);
+    document.getElementById('star-amount-val').textContent = `${elStarAmount.value} %`;
+    document.getElementById('star-stretch-val').textContent = `×${k < 1 ? k.toFixed(2) : k.toFixed(1)}`;
+    const on = elNpuStars.checked;
+    for (const id of ['star-mix-k', 'star-mix-a', 'star-mix-s', 'star-mix-c']) document.getElementById(id).style.display = on ? '' : 'none';
+    // « Réduction des étoiles » des finitions : sans objet avec le retrait des étoiles
+    const fxS = document.getElementById('fx-stars-on'), fxA = document.getElementById('fx-stars');
+    fxS.disabled = fxA.disabled = on || document.getElementById('stretch-mode').value !== 'auto';
+    fxS.closest('.field').title = on ? 'Désactivée avec « Retirer les étoiles » : régler « Étoiles remises » à la place' : '';
+    return { amount: +elStarAmount.value / 100, stretch: k };
+}
+for (const el of [elStarAmount, elStarStretch]) el.addEventListener('input', () => view()?.setStarMix(starMix()));
+elNpuStars.addEventListener('change', starMix);
+starMix();
+// Correction de la coma (couche d'étoiles) : recalcul au relâchement du curseur
+const elStarComa = document.getElementById('star-coma');
+keep(elStarComa, 'starComa');
+const starComa = () => {
+    document.getElementById('star-coma-val').textContent = +elStarComa.value ? `${elStarComa.value} %` : 'non';
+    return +elStarComa.value / 100;
+};
+elStarComa.addEventListener('input', starComa);
+elStarComa.addEventListener('change', () => { npuView()?.setNpuComa(starComa()); showNpuState(); });
+starComa();
+for (const [k, el] of Object.entries(dcEl)) keep(el, 'deconv.' + k);
+try { if (localStorage.getItem('live.deconvOn') === '0') elDeconvOn.checked = false; } catch {}
+const objSatOpts = () => ({ amount: parseInt(elObjSat.value) / 100, threshold: parseInt(elObjThr.value) / 100 });
+const deconvParams = () => ({ iterations: parseInt(dcEl.iter.value), psfScale: parseInt(dcEl.psf.value) / 100 });
+const deconvDisplay = () => ({
+    enabled: elDeconvOn.checked, antiRing: parseInt(dcEl.ring.value) / 100,
+    noiseK: parseInt(dcEl.noise.value), starFrac: parseInt(dcEl.stars.value) / 100,
+});
+function showRenderExtras() {
+    document.getElementById('obj-sat-val').textContent = elObjSat.value === '0' ? 'non' : `+${elObjSat.value} %`;
+    document.getElementById('obj-thr-val').textContent = elObjThr.value + ' %';
+    document.getElementById('deconv-iter-val').textContent = dcEl.iter.value;
+    document.getElementById('deconv-psf-val').textContent = dcEl.psf.value + ' %';
+    document.getElementById('deconv-ring-val').textContent = dcEl.ring.value === '0' ? 'non' : dcEl.ring.value + ' %';
+    document.getElementById('deconv-noise-val').textContent = dcEl.noise.value === '0' ? 'non' : dcEl.noise.value + ' σ';
+    document.getElementById('deconv-stars-val').textContent = dcEl.stars.value === '0' ? 'non' : dcEl.stars.value + ' %';
+}
+showRenderExtras();
+let deconvInfo = null, deconvBusy = false, deconvMade = null;   // paramètres du dernier calcul
+function showDeconvState() {
+    if (deconvBusy) return;
+    const st = view()?.deconvState ?? 'none';
+    const p = deconvParams();
+    if (st === 'none' || !deconvInfo) elDeconvStatus.textContent = 'Pas encore calculée.';
+    else if (st === 'stale') elDeconvStatus.textContent = 'Stack changé depuis : relancer « Déconvoluer ».';
+    else elDeconvStatus.textContent = deconvInfo + (deconvMade && (deconvMade.iterations !== p.iterations
+        || deconvMade.psfScale !== p.psfScale) ? ' — réglages changés : relancer.' : '');
+}
+for (const el of [elObjSat, elObjThr]) el.addEventListener('input', () => {
+    showRenderExtras();
+    view()?.setObjectSaturation(objSatOpts());
+});
+for (const k of ['ring', 'noise', 'stars']) dcEl[k].addEventListener('input', () => {
+    showRenderExtras();
+    view()?.setDeconvDisplay(deconvDisplay());
+});
+for (const k of ['iter', 'psf']) dcEl[k].addEventListener('input', () => { showRenderExtras(); showDeconvState(); });
+elDeconvOn.addEventListener('change', () => {
+    try { localStorage.setItem('live.deconvOn', elDeconvOn.checked ? '1' : '0'); } catch {}
+    view()?.setDeconvDisplay(deconvDisplay());
+});
+btnDeconv.addEventListener('click', async () => {
+    const v = view();
+    if (!v) { elDeconvStatus.textContent = 'Aucun stack à déconvoluer.'; return; }
+    if (deconvBusy) { v.cancelDeconvolve(); return; }   // second clic : annule
+    deconvBusy = true;
+    btnDeconv.textContent = 'Annuler';
+    const t0 = performance.now(), p = deconvParams();
+    elDeconvStatus.textContent = 'Mesure du flou…';
+    try {
+        v.setDeconvDisplay(deconvDisplay());
+        const r = await v.deconvolve(p, (d, t) => { elDeconvStatus.textContent = `Itération ${d} / ${t}…`; });
+        deconvMade = p;
+        const dt = (performance.now() - t0) / 1000;
+        deconvInfo = `HFR ${r.hfr.toFixed(1)} px → PSF σ ${r.psfSigma.toFixed(1)} px, `
+                   + `${r.iterations} itérations en ${dt < 10 ? dt.toFixed(1) : dt.toFixed(0)} s `
+                   + `(${r.backend === 'gpu' ? 'GPU' : 'processeur'}).`;
+    } catch (e) {
+        deconvInfo = null;
+        elDeconvStatus.textContent = `Déconvolution impossible : ${e.message}`;
+    } finally {
+        deconvBusy = false;
+        btnDeconv.textContent = 'Déconvoluer';
+    }
+    if (deconvInfo) showDeconvState();
+});
+
+// Mode capteur et ROI : listes construites depuis les modes du capteur
+// branché (statut /ws/control) — le ROI ne propose que des recadrages qui
+// tiennent dans le mode choisi. Grisés pendant l'empilement.
+const elMode = document.getElementById('mode-select');
+function fillModes(info, current) {
+    fillModeSelect(elMode, info, current);
+    const cur = info.find((m) => m.name === current);
+    if (cur) fillRoiSelect(elRoi, cur.width, cur.height, ROI_CHOICES.live);
+}
+elMode.addEventListener('change', () => { if (elMode.value) ctrlWs.setMode(elMode.value); });
+
+const elRoi = document.getElementById('roi-select');
+elRoi.addEventListener('change', () => {
+    if (stacker) {
+        const roi = parseRoi(elRoi.value);
+        stacker.setRoi(roi?.[0] ?? null, roi?.[1] ?? null);
+    }
+});
+
+elGain.addEventListener('change', () => {
+    if (elSync.checked) ctrlWs.setGain(parseFloat(elGain.value));
+    if (stacker) stacker.flush(3);
+    if (stacker?.paused) pauseChanged = true;
+});
+elExpo.addEventListener('change', () => {
+    if (elSync.checked) ctrlWs.setExposure(parseFloat(elExpo.value));
+    if (stacker) stacker.flush(3);
+    if (stacker?.paused) pauseChanged = true;
+});
+
+// Range sliders
+// Fond de ciel : position 0–100 → 0–50 % (quadratique, fin sous 1 %) ;
+// arcsinh : position 0–60 → β = 10^(pos/20), soit 1 à 1000 (0 = linéaire)
+const loPct = () => 50 * (parseFloat(elStretchLo.value) / 100) ** 2;
+const betaVal = () => {
+    const p = parseFloat(elStretchBeta.value);
+    return p === 0 ? 0 : +(10 ** (p / 20)).toPrecision(2);
+};
+const fmtPct = (v) => (v < 10 ? v.toFixed(v < 1 ? 2 : 1) : v.toFixed(0)) + ' %';
+function stretchValues() {
+    return {
+        lo:   loPct() / 100,
+        hi:   parseFloat(elStretchHi.value)   / 100,
+        beta: betaVal(),
+    };
+}
+elStretchLo.addEventListener('input', () => {
+    elStretchLoVal.textContent = fmtPct(loPct());
+    const { lo, hi, beta } = stretchValues();
+    view()?.setStretch(lo, hi, beta);
+});
+elStretchBeta.addEventListener('input', () => {
+    const v = betaVal();
+    elStretchBetaVal.textContent = v === 0 ? '0 (linéaire)' : String(v);
+    view()?.setStretchBeta(v);
+});
+elStretchHi.addEventListener('input', () => {
+    elStretchHiVal.textContent = parseFloat(elStretchHi.value).toFixed(1) + ' %';
+    const { lo, hi, beta } = stretchValues();
+    view()?.setStretch(lo, hi, beta);
+});
+const elSaturation = document.getElementById('saturation');
+const elBgNeutral  = document.getElementById('bg-neutral');
+elSaturation.addEventListener('input', () => {
+    document.getElementById('saturation-val').textContent = elSaturation.value + ' %';
+    view()?.setSaturation(parseInt(elSaturation.value) / 100);
+});
+elBgNeutral.addEventListener('change', () => view()?.setBgNeutral(elBgNeutral.checked));
+
+// Étirement Auto / Manuel (choix mémorisés dans ce navigateur)
+const elStretchMode   = document.getElementById('stretch-mode');
+const elTarget        = document.getElementById('stretch-target');
+const elTargetVal     = document.getElementById('stretch-target-val');
+const elTargetAuto    = document.getElementById('stretch-target-auto');
+const elLocalContrast = document.getElementById('local-contrast');
+const elRemoveGreen   = document.getElementById('remove-green');
+const store = {
+    get(k) { try { return localStorage.getItem('live.' + k); } catch { return null; } },
+    set(k, v) { try { localStorage.setItem('live.' + k, v); } catch {} },
+};
+if (store.get('stretchMode')) elStretchMode.value = store.get('stretchMode');
+if (store.get('stretchTarget')) elTarget.value = store.get('stretchTarget');
+if (store.get('targetAuto')) elTargetAuto.checked = store.get('targetAuto') === '1';
+const elLocalContrastVal = document.getElementById('local-contrast-val');
+if (store.get('localContrastAmount')) elLocalContrast.value = store.get('localContrastAmount');
+else if (store.get('localContrast') === '0') elLocalContrast.value = 0;   // ancienne case décochée
+const lcAmount = () => parseInt(elLocalContrast.value) / 100;
+const showLc = () => { elLocalContrastVal.textContent = elLocalContrast.value === '0' ? 'non' : elLocalContrast.value + ' %'; };
+showLc();
+if (store.get('removeGreen')) elRemoveGreen.checked = store.get('removeGreen') === '1';
+const stretchTarget = () => elTargetAuto.checked ? null : parseInt(elTarget.value) / 100;
+function showTarget() {
+    const p = view()?.lastAutoStretch;
+    if (elTargetAuto.checked)
+        elTargetVal.textContent = p ? `auto ${Math.round(p.target * 100)} %` : 'auto';
+    else elTargetVal.textContent = elTarget.value + ' %';
+}
+function syncStretchUi() {
+    const auto = elStretchMode.value === 'auto';
+    document.getElementById('auto-rows').classList.toggle('hidden', !auto);
+    document.getElementById('manual-rows').classList.toggle('hidden', auto);
+    showTarget();
+}
+syncStretchUi();
+elStretchMode.addEventListener('change', () => {
+    store.set('stretchMode', elStretchMode.value);
+    syncStretchUi();
+    view()?.setStretchMode(elStretchMode.value);
+});
+elTarget.addEventListener('input', () => {
+    // déplacer le curseur passe en fond manuel
+    elTargetAuto.checked = false;
+    store.set('stretchTarget', elTarget.value); store.set('targetAuto', '0');
+    showTarget();
+    view()?.setStretchTarget(stretchTarget());
+});
+elTargetAuto.addEventListener('change', () => {
+    store.set('targetAuto', elTargetAuto.checked ? '1' : '0');
+    showTarget();
+    view()?.setStretchTarget(stretchTarget());
+});
+elLocalContrast.addEventListener('input', () => {
+    store.set('localContrastAmount', elLocalContrast.value);
+    showLc();
+    view()?.setLocalContrast(lcAmount());
+});
+elRemoveGreen.addEventListener('change', () => {
+    store.set('removeGreen', elRemoveGreen.checked ? '1' : '0');
+    view()?.setRemoveGreen(elRemoveGreen.checked);
+});
+
+// Finition (render_fx.js, portée d'Allsky Studio) : chaque traitement a sa
+// case et sa force, mémorisées ; étirement Auto seulement. Débruitage,
+// détails et étoiles : calcul dans un worker, sur GPU si possible.
+const FX_KEYS = ['hdr', 'converge', 'denoise', 'chroma', 'detail', 'stars'];
+const fxOn = Object.fromEntries(FX_KEYS.map((k) => [k, document.getElementById(`fx-${k}-on`)]));
+const fxAmt = Object.fromEntries(FX_KEYS.filter((k) => k !== 'converge')
+    .map((k) => [k, document.getElementById(`fx-${k}`)]));
+const elFxStatus = document.getElementById('fx-status');
+for (const k of FX_KEYS) {
+    if (store.get(`fx.${k}On`) === '1') fxOn[k].checked = true;
+    if (fxAmt[k] && store.get(`fx.${k}`) != null) fxAmt[k].value = store.get(`fx.${k}`);
+}
+const fxOpts = () => ({
+    hdr:      fxOn.hdr.checked ? parseFloat(fxAmt.hdr.value) : 0,
+    converge: fxOn.converge.checked ? 3.5 : 0,   // puissance de VeraLux
+    denoise:  fxOn.denoise.checked ? parseInt(fxAmt.denoise.value) / 100 : 0,
+    chroma:   fxOn.chroma.checked ? parseFloat(fxAmt.chroma.value) : 0,
+    detail:   fxOn.detail.checked ? parseInt(fxAmt.detail.value) / 100 : 0,
+    stars:    fxOn.stars.checked ? parseInt(fxAmt.stars.value) / 100 : 0,
+});
+const fmt1 = (v) => parseFloat(v).toFixed(1).replace('.', ',');
+function showFx() {
+    const auto = elStretchMode.value === 'auto';
+    document.getElementById('fx-hdr-val').textContent = fmt1(fxAmt.hdr.value);
+    document.getElementById('fx-chroma-val').textContent = fmt1(fxAmt.chroma.value) + ' px';
+    for (const k of ['denoise', 'detail', 'stars'])
+        document.getElementById(`fx-${k}-val`).textContent = fxAmt[k].value + ' %';
+    // force visible seulement pour un traitement coché
+    for (const row of document.querySelectorAll('.fx-amount'))
+        row.classList.toggle('hidden', !fxOn[row.dataset.fx].checked);
+    for (const el of [...Object.values(fxOn), ...Object.values(fxAmt)]) el.disabled = !auto;
+    fxOn.hdr.disabled = fxAmt.hdr.disabled = false;      // compression HDR : aussi en étirement manuel
+    document.getElementById('fx-manual').classList.toggle('hidden', auto);
+    showFxState();
+}
+function showFxState() {
+    elFxStatus.classList.toggle('hidden', elStretchMode.value !== 'auto');
+    const o = fxOpts();
+    if (!FX_KEYS.some((k) => o[k] > 0)) { elFxStatus.textContent = 'Aucune finition active.'; return; }
+    const f = view()?.lastFx;
+    if (!f) elFxStatus.textContent = 'Appliquée au prochain aperçu.';
+    else if (f.error) elFxStatus.textContent = `Débruitage, détails et étoiles indisponibles : ${f.error}`;
+    else elFxStatus.textContent = `Calcul ${f.backend === 'gpu' ? 'GPU' : 'processeur'} : `
+        + (f.ms < 1000 ? `${Math.round(f.ms)} ms` : `${fmt1(f.ms / 1000)} s`) + ' par aperçu.';
+}
+showFx();
+elStretchMode.addEventListener('change', showFx);
+document.getElementById('btn-fx-auto').addEventListener('click', () => {
+    elStretchMode.value = 'auto';
+    elStretchMode.dispatchEvent(new Event('change'));
+});
+for (const k of FX_KEYS) {
+    fxOn[k].addEventListener('change', () => {
+        store.set(`fx.${k}On`, fxOn[k].checked ? '1' : '0');
+        showFx();
+        view()?.setRenderFx(fxOpts());
+    });
+    fxAmt[k]?.addEventListener('input', () => {
+        store.set(`fx.${k}`, fxAmt[k].value);
+        showFx();
+        view()?.setRenderFx(fxOpts());
+    });
+}
+
+const shapeTxt = (r) => Number.isFinite(r.hfr)
+    ? `HFR ${r.hfr.toFixed(1)} px, allongement ${r.elong.toFixed(2)}` : `FWHM ${r.fwhm.toFixed(1)} px`;
+
+function updateStats() {
+    const v = view();
+    const sc = v?.stackedCount ?? 0;
+    const expS = v?._totalExpMs != null ? (v._totalExpMs / 1000).toFixed(1) : '—';
+    const gainM = v && v._stackedCount > 0
+        ? (v._gainSum / v._stackedCount).toFixed(1) : '—';
+    const r = v?.lastStarReport;
+    const rej = v?.rejectedCount ?? 0;
+    let starLine = '';
+    if (r) {
+        starLine = r.accepted
+            ? (r.method === 'sans alignement' ? `\nSans alignement — ${r.stars} étoiles, ${shapeTxt(r)}`
+               : `\nÉtoiles : ${r.inliers}/${r.stars} appariées, résidu ${r.rms.toFixed(2)} px, ${shapeTxt(r)}`) +
+              `\nDérive : ${r.dx.toFixed(0)}, ${r.dy.toFixed(0)} px, rotation ${r.rotationDeg.toFixed(2)}°` +
+              `\nFlux ×${(r.scale ?? 1).toFixed(2)}, poids ${(r.weight ?? 1).toFixed(2)}, pixels chauds ${r.hotPixels ?? 0}, rejets σ ${r.clipped ?? 0}`
+            : `\nDernière image rejetée : ${r.reason}`;
+    }
+    elStats.textContent =
+        `Frames empilées : ${sc}${rej ? `  |  rejetées : ${rej}` : ''}\n` +
+        `Exposition : ${expS} s  |  Gain moy. : ${gainM}` + starLine;
+}
+
+// Test DNG : série de fichiers locaux rejouée dans le pipeline
+const elDngFiles = document.getElementById('dng-files');
+const btnDngClear = document.getElementById('dng-clear');
+elDngFiles.addEventListener('change', () => {
+    btnDngClear.classList.toggle('hidden', !elDngFiles.files.length);
+});
+btnDngClear.addEventListener('click', () => {
+    elDngFiles.value = '';
+    btnDngClear.classList.add('hidden');
+});
+
+// Réglages d'affichage communs au stack et au direct
+function displayOptions() {
+    const { lo, hi } = stretchValues();
+    return {
+        stretchLow:  lo,
+        stretchHigh: hi,
+        stretchBeta: betaVal(),
+        saturation:  parseInt(elSaturation.value) / 100,
+        bgNeutral:   elBgNeutral.checked,
+        stretchMode:   elStretchMode.value,
+        stretchTarget: stretchTarget(),
+        localContrast: lcAmount(),
+        removeGreen:   elRemoveGreen.checked,
+        fx:            fxOpts(),
+    };
+}
+// Réglages changés sur l'une des vues pendant que l'autre était montrée
+function applyDisplay(s) {
+    const o = displayOptions();
+    s.setStretch(o.stretchLow, o.stretchHigh, o.stretchBeta);
+    s.setSaturation(o.saturation);
+    s.setBgNeutral(o.bgNeutral);
+    s.setStretchMode(o.stretchMode);
+    s.setStretchTarget(o.stretchTarget);
+    s.setLocalContrast(o.localContrast);
+    s.setRemoveGreen(o.removeGreen);
+    s.setRenderFx(o.fx);
+    s.setObjectSaturation(objSatOpts());
+}
+
+// Direct avant le lancement : même flux /ws/raw que l'empilement (RAW, ROI
+// de la page), chaque image affichée avec l'étirement et les couleurs de la
+// page. Après ■ Arrêter, le stack reste affiché ; « Direct » bascule entre les deux.
+const liveCanvas = document.getElementById('live-canvas');
+const elLiveChip = document.getElementById('live-chip');
+const btnLive    = document.getElementById('btn-live');
+const live = new LivePreview(liveCanvas, (t) => { elLiveChip.textContent = t; }, {
+    render: (img, meta, lock) => liveView?.showFrame(img, lock),
+});
+let liveWanted = false;  // Pi Zero 2 W : flux RAW seulement à la demande
+try { liveWanted = localStorage.getItem('live.direct') === '1'; } catch {}
+
+function liveSettings() {
+    return { wsUrl: WS_RAW, roi: parseRoi(elRoi.value), bitDepth: null, format: 'raw',
+             compression: null, preselect: 0 };
+}
+function liveHide() {
+    live.stop();
+    liveShown = false;
+    liveCanvas.hidden = true;
+    elLiveChip.hidden = true;
+    canvas.hidden = false;
+    histStrip.setSource(canvas);
+    btnLive.setAttribute('aria-pressed', 'false');
+    shapeSnap = null; updateShape();
+}
+async function liveSync() {
+    const on = liveWanted && !stacker;
+    if (!on) {
+        const was = liveShown;
+        liveHide();
+        if (was && lastStacker) applyDisplay(lastStacker);
+        if (!lastStacker) placeholder.style.display = '';
+        return;
+    }
+    btnLive.setAttribute('aria-pressed', 'true');
+    if (!liveView) {
+        liveView = new StreamingStacker({ mode: 'live', canvas: liveCanvas, options: displayOptions() });
+        liveView.setObjectSaturation(objSatOpts());
+        liveView.addEventListener('preview', () => { showTarget(); showFxState(); updateShape(); });
+        liveView.addEventListener('settings', () => live.relock());
+    } else if (!liveShown) {
+        applyDisplay(liveView);
+    }
+    liveShown = true;
+    canvas.hidden = true;
+    liveCanvas.hidden = false;
+    elLiveChip.hidden = false;
+    histStrip.setSource(liveCanvas);
+    placeholder.style.display = 'none';
+    shapeSnap = null; updateShape();
+    if (live.running) return;
+    elLiveChip.textContent = 'Direct · connexion…';
+    try { await live.start(liveSettings()); }
+    catch (e) { elLiveChip.textContent = `Direct indisponible : ${e.message}`; }
+}
+btnLive.addEventListener('click', () => {
+    liveWanted = !liveShown;
+    try { localStorage.setItem('live.direct', liveWanted ? '1' : '0'); } catch {}
+    liveSync();
+});
+elRoi.addEventListener('change', () => { if (live.running) live.update(liveSettings()); });
+liveSync();
+
+// Start / Stop
+btnStart.addEventListener('click', async () => {
+    btnStart.classList.add('hidden');
+    btnStop.classList.remove('hidden');
+    btnPause.classList.remove('hidden');
+    btnReset.disabled    = true;
+    btnSavePng.disabled  = true;
+    btnSaveFits.disabled = true;
+    placeholder.style.display = '';
+    updateStats();
+    elStatus.className   = 'badge connecting';
+    elStatus.textContent = 'Connexion flux…';
+
+    liveHide();   // le direct cède le flux /ws/raw à l'empilement
+    lastStacker = null;
+    stacker = new StreamingStacker({
+        mode:    'live',
+        canvas,
+        options: {
+            ...displayOptions(),
+            // Alignement sur les étoiles : détection + triangles + rotation/translation (dso_stacker.js)
+            // Case décochée : même empilement ciel profond, sans recalage
+            // (monture guidée) — pixels chauds, verts, bruit de ligne, rejet σ inclus.
+            alignMode:   'stars',
+            starAlign:   { model: 'similarity', align: elAlign.checked, ...qualityOpts() },
+            roi:         parseRoi(elRoi.value),
+        },
+    });
+
+    qualityHist.length = 0;
+    drawQuality();
+    stacker.addEventListener('frame', (ev) => {
+        pushQuality(ev.detail.stars);
+        liveSeen++;
+        frameRate.tick();
+        updateStats();
+        updateStatusBar();
+        if (seqRunning) _checkSeqProgress();
+    });
+
+    stacker.setObjectSaturation(objSatOpts());
+    stacker.setDeconvDisplay(deconvDisplay());
+    stacker.setCrop(cropOpts());
+    stacker.addEventListener('crop', showCropState);
+    applyNpu(stacker);
+    deconvInfo = null;
+    showDeconvState();
+    stacker.addEventListener('preview', () => {
+        updateShape();
+        showCropState();
+        showDeconvState();
+        showTarget();
+        showFxState();
+        placeholder.style.display = 'none';
+        btnSavePng.disabled  = false;
+        btnSaveFits.disabled = false;
+    });
+
+    stacker.addEventListener('error', (ev) => {
+        elStats.textContent = 'Erreur : ' + ev.detail.message;
+    });
+
+    // Fichiers locaux : DNG ou FITS (une série d'un seul type), sinon la caméra
+    const dngFiles = [...elDngFiles.files];
+    const isFits = (f) => /\.(fits?|fts)$/i.test(f.name);
+    const kind = !dngFiles.length ? null : dngFiles.every(isFits) ? 'FITS' : dngFiles.some(isFits) ? 'mixte' : 'DNG';
+    sbar.set('source', kind ? `${kind} · ${dngFiles.length} fichiers` : 'Caméra');
+    liveSeen = 0;
+    if (kind === 'mixte') {
+        elStats.textContent = 'Choisir des fichiers d\'un seul type (DNG ou FITS)';
+        stacker = null; _resetUI();
+        return;
+    }
+    const SourceClass = kind === 'FITS' ? FitsFileSource : DngFileSource;
+    const source = kind
+        ? new SourceClass(dngFiles, {
+            onProgress: (i, n) => { elStatus.textContent = `${kind} ${i} / ${n}`; },
+            onEnd: () => {
+                elStatus.className   = 'badge disconnected';
+                elStatus.textContent = `${kind} terminé`;
+                stacker?.finish();   // dernière relecture : l'aperçu montre le stack complet
+            },
+        })
+        : WS_RAW;
+    elDngFiles.disabled = true;
+    elAlign.disabled = true;
+    elMode.disabled = true;
+    elRoi.disabled = true;
+    try {
+        await stacker.start(source);
+        elStatus.className   = 'badge connected';
+        elStatus.textContent = kind ? `Lecture ${kind}` : 'Flux actif';
+        if (kind === 'DNG') {
+            const h = source.header;
+            console.log(`[DNG] ${source.fileCount} fichiers : ${h.width}×${h.height} ${h.bayer}, ${h.bits} bits, noir ${h.blackLevel}, pose ${(h.exposureMs / 1000).toFixed(1)} s`);
+        } else if (kind === 'FITS') {
+            const h = source.header;
+            console.log(`[FITS] ${source.fileCount} fichiers : ${h.width}×${h.height} ${h.layout}${h.bayer ? ' ' + h.bayer : ''}, `
+                        + `BITPIX ${h.bitpix}, données ${h.bits || 'flottantes'} bits (×${h.scale}), noir ${h.black} (${h.blackSrc}), pose ${(h.exposureMs / 1000).toFixed(1)} s`);
+        }
+    } catch (e) {
+        elStats.textContent  = 'Erreur connexion : ' + e.message;
+        elStatus.className   = 'badge disconnected';
+        elStatus.textContent = 'Déconnecté';
+        _resetUI();
+    }
+});
+
+btnStop.addEventListener('click', async () => {
+    // Garder le stack : plus de nouvelles images, relecture complète (finish)
+    // tant que le worker existe, puis arrêt du flux et des workers.
+    const s = stacker;
+    stacker = null;
+    lastStacker = s;   // dès maintenant : statistiques et réglages restent sur ce stack
+    if (s) {
+        s.pause();
+        try { await s.finish(); } catch (e) { console.warn('[Stack] finish:', e); }
+        s.stop();
+    }
+    updateStats();
+    _stopSeq(false);
+    elStatus.className   = 'badge disconnected';
+    elStatus.textContent = 'Déconnecté';
+    _resetUI();
+    btnReset.disabled = false;
+});
+
+btnReset.addEventListener('click', () => {
+    qualityHist.length = 0;
+    drawQuality();
+    if (stacker) {
+        stacker.reset();
+    } else {
+        lastStacker = null;
+        btnSavePng.disabled  = true;
+        btnSaveFits.disabled = true;
+        placeholder.style.display = '';
+        const ctx = canvas.getContext('2d');
+        ctx?.clearRect(0, 0, canvas.width, canvas.height);
+        liveSync();
+    }
+    updateStats();
+});
+
+btnSavePng.addEventListener('click', () => {
+    savePng(liveShown ? liveCanvas : canvas, `live_${formatDate()}.png`);
+});
+
+btnSaveFits.addEventListener('click', async () => {
+    const v = view();
+    if (!v) return;
+    btnSaveFits.disabled = true;
+    try {
+        const result = await v.getStackResult();
+        saveFits(result, `live_${formatDate()}.fits`);
+    } catch (e) {
+        elStats.textContent = 'Erreur FITS : ' + e.message;
+    } finally {
+        btnSaveFits.disabled = false;
+    }
+});
+
+function _resetUI() {
+    btnStart.classList.remove('hidden');
+    btnStop.classList.add('hidden');
+    btnPause.classList.add('hidden');
+    showPause();
+    elDngFiles.disabled = false;
+    elAlign.disabled = false;
+    elMode.disabled = false;
+    elRoi.disabled = false;
+}
+
+// ---------------------------------------------------------------------------
+// Scheduler
+// ---------------------------------------------------------------------------
+
+btnSeqStart.addEventListener('click', async () => {
+    if (!stacker) {
+        elSeqStatus.textContent = 'Démarrez d\'abord le Live Stack.';
+        return;
+    }
+    const count = Math.max(1, parseInt(elSeqCount.value) || 30);
+    const gain  = parseFloat(elSeqGain.value);
+    const expo  = parseFloat(elSeqExpo.value);
+
+    // Save current camera settings to restore after
+    seqGainSave = parseFloat(elGain.value);
+    seqExpoSave = parseFloat(elExpo.value);
+
+    // Apply sequence settings
+    ctrlWs.setGain(gain);
+    ctrlWs.setExposure(expo);
+    stacker.flush(3);
+    stacker.reset();
+
+    seqStart   = 0;  // stackedCount after reset
+    seqTarget  = count;
+    seqRunning = true;
+
+    btnSeqStart.classList.add('hidden');
+    btnSeqStop.classList.remove('hidden');
+    elSeqProgress.classList.remove('hidden');
+    elSeqFill.style.width  = '0%';
+    elSeqLabel.textContent = `0 / ${count}`;
+    elSeqStatus.textContent = `Séquence en cours — ${count} frames à cumuler…`;
+});
+
+btnSeqStop.addEventListener('click', () => _stopSeq(true));
+
+function _checkSeqProgress() {
+    if (!seqRunning || !stacker) return;
+    const done = stacker.stackedCount - seqStart;
+    const pct  = Math.min(100, done / seqTarget * 100);
+    elSeqFill.style.width  = pct.toFixed(1) + '%';
+    elSeqLabel.textContent = `${done} / ${seqTarget}`;
+
+    if (done >= seqTarget) {
+        _finishSeq();
+    }
+}
+
+async function _finishSeq() {
+    seqRunning = false;
+    elSeqStatus.textContent = 'Séquence terminée — sauvegarde…';
+
+    // Auto-save
+    try {
+        const result = await stacker.getStackResult();
+        saveFits(result, `seq_${formatDate()}.fits`);
+        savePng(canvas, `seq_${formatDate()}.png`);
+        elSeqStatus.textContent = 'Séquence sauvegardée.';
+    } catch (e) {
+        elSeqStatus.textContent = 'Erreur sauvegarde : ' + e.message;
+    }
+
+    // Restore camera settings
+    if (seqGainSave !== null) ctrlWs.setGain(seqGainSave);
+    if (seqExpoSave !== null) ctrlWs.setExposure(seqExpoSave);
+    stacker.flush(3);
+
+    btnSeqStart.classList.remove('hidden');
+    btnSeqStop.classList.add('hidden');
+}
+
+function _stopSeq(restore) {
+    if (!seqRunning) return;
+    seqRunning = false;
+    if (restore) {
+        if (seqGainSave !== null) ctrlWs.setGain(seqGainSave);
+        if (seqExpoSave !== null) ctrlWs.setExposure(seqExpoSave);
+        stacker?.flush(3);
+    }
+    btnSeqStart.classList.remove('hidden');
+    btnSeqStop.classList.add('hidden');
+    elSeqProgress.classList.add('hidden');
+    elSeqStatus.textContent = '—';
+}
+
+initShell({ tabsKey: 'live.tab', defaultTab: 'render' });
+</script>
+</body>
+</html>

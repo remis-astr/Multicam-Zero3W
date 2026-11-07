@@ -1,0 +1,9 @@
+[Unit]
+Description=minicam rebascule vers le client WiFi MinicamUplink (toutes les 2 min)
+
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=120s
+
+[Install]
+WantedBy=timers.target

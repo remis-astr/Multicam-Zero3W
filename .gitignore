@@ -1,0 +1,11 @@
+images/
+reference/
+__pycache__/
+*.pyc
+*.ko
+*.o
+*.mod*
+.*.cmd
+Module.symvers
+modules.order
+*.dtbo

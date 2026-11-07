@@ -1,0 +1,1112 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>Lucky Stack</title>
+<script>
+// Thème avant le premier rendu (pas de flash clair → nuit)
+try { if (localStorage.getItem('minicam.theme') === 'night') document.documentElement.dataset.theme = 'night'; } catch {}
+</script>
+<link rel="stylesheet" href="/static/ui.css">
+</head>
+<body class="app" data-tab="stack">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <filter id="night-red" color-interpolation-filters="sRGB">
+    <feColorMatrix type="matrix" values="0.30 0.59 0.11 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0"/>
+  </filter>
+</svg>
+<header class="topbar">
+  <a class="brand" href="/">
+    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M4 12h3M17 12h3M12 4v3M12 17v3"/></svg>
+    <span class="brand-name"></span>
+  </a>
+  <nav class="pages" aria-label="Pages">
+    <a href="/">Caméra</a>
+    <a href="/static/lucky_stack.html" aria-current="page">Lucky Stack</a>
+    <a href="/static/live_stack.html">Live Stack</a>
+    <a href="/static/guidage.html">Guidage</a>
+    <a href="/static/photos_gallery.html">Galerie</a>
+  </nav>
+  <span id="ws-status" class="badge disconnected">Déconnecté</span>
+  <div class="spacer"></div>
+  <button id="btn-theme" class="btn-ghost" aria-pressed="false" title="Mode nuit : tout en rouge sombre, pour garder la vision nocturne">
+    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>
+    <span>Nuit</span>
+  </button>
+  <div class="actions">
+    <button id="btn-start" class="btn-primary">
+      <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4l13 8-13 8z"/></svg>Démarrer
+    </button>
+    <button id="btn-pause" class="hidden" title="Suspend l'empilement : le stack reste affiché, étirement, traitements, pose et gain restent réglables ; Reprendre continue le même stack (images ignorées le temps que le capteur applique une nouvelle pose ou un nouveau gain)">
+      <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg><span>Pause</span>
+    </button>
+    <button id="btn-stop" class="btn-danger hidden">
+      <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>Arrêter
+    </button>
+    <button id="btn-reset" disabled title="Effacer le dernier stack affiché">Reset</button>
+    <button id="btn-save-png" disabled title="Image affichée (étirement et accentuation compris)">PNG</button>
+    <button id="btn-save-fits" disabled title="Stack brut, 32 bits flottants">FITS</button>
+  </div>
+</header>
+
+<div class="workspace">
+
+  <!-- ── Acquisition ─────────────────────────────────────────────────── -->
+  <aside class="panel panel-left" aria-label="Acquisition">
+    <details class="section" open>
+      <summary>Caméra</summary>
+      <div class="section-body">
+        <div class="field">
+          <label for="gain-input">Gain <span class="hint">1 – 64</span></label>
+          <input type="number" id="gain-input" min="1" max="64" step="0.5" value="8">
+        </div>
+        <div class="field">
+          <label for="expo-input">Exposition <span class="hint">ms</span></label>
+          <input type="number" id="expo-input" min="0.1" max="10000" step="0.1" value="100">
+        </div>
+        <div class="field check">
+          <label for="sync-camera">Appliquer à la caméra</label>
+          <input type="checkbox" id="sync-camera" checked>
+        </div>
+        <div class="field">
+          <label for="mode-select" title="Modes de lecture du capteur branché (dimensions réelles livrées)">Mode capteur</label>
+          <select id="mode-select"><option value="">—</option></select>
+        </div>
+        <div class="field">
+          <label for="roi-select" title="Recadrage centré dans le mode capteur choisi">ROI</label>
+          <select id="roi-select"><option value="full" selected>Plein champ</option></select>
+        </div>
+        <div class="group-title">Exposition</div>
+        <div id="expo-stats" class="expo-stats" title="Sur les 50 dernières images analysées. En RAW : niveau du capteur — au-delà de ~90 % les zones claires risquent l'écrêtement, qui est définitif ; viser 60–75 %. En JPEG/PNG : sortie de l'ISP (courbe gamma), pas le capteur."></div>
+      </div>
+    </details>
+
+    <details class="section" open>
+      <summary>Flux vers le navigateur</summary>
+      <div class="section-body">
+        <div class="field">
+          <label for="format-select">Format</label>
+          <select id="format-select">
+            <option value="raw" selected>RAW (Bayer, précis)</option>
+            <option value="jpeg">JPEG (ISP, léger)</option>
+            <option value="png">PNG (ISP, sans perte)</option>
+          </select>
+        </div>
+        <div class="field" id="bitdepth-row">
+          <label for="bitdepth-select">Profondeur</label>
+          <select id="bitdepth-select">
+            <option value="16" selected>16 bits (qualité)</option>
+            <option value="8">8 bits (débit ×2)</option>
+          </select>
+        </div>
+        <div class="field" id="compression-row">
+          <label for="compression-select">Compression</label>
+          <select id="compression-select">
+            <option value="none" selected>Aucune</option>
+            <option value="zstd">zstd (sans perte)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="preselect-select" title="Le Pi mesure la netteté de chaque image et n'envoie que les meilleures : la liaison (Wi-Fi surtout) ne transporte plus les images rejetées, le capteur peut tourner plus vite qu'elle. Utile quand la liaison limite le débit ; une image écartée par le Pi est perdue.">Présélection Pi</label>
+          <select id="preselect-select">
+            <option value="0" selected>Désactivée</option>
+            <option value="0.5">50 % envoyées</option>
+            <option value="0.25">25 % envoyées</option>
+            <option value="0.1">10 % envoyées</option>
+          </select>
+        </div>
+      </div>
+    </details>
+
+    <details class="section" open>
+      <summary>Source</summary>
+      <div class="section-body">
+        <div class="field wide">
+          <label for="ser-file" title="Rejoue un fichier SER ou une vidéo MP4/MOV (H.264) locale à la place de la caméra (lu dans le navigateur, rien n'est envoyé au Pi)">Fichier SER / MP4 <span class="hint">à la place de la caméra</span></label>
+          <div style="display:flex;gap:6px;align-items:center;min-width:0;">
+            <input type="file" id="ser-file" accept=".ser,.mp4,.mov,.m4v">
+            <button id="ser-clear" class="hidden" title="Revenir à la caméra" aria-label="Revenir à la caméra">✕</button>
+          </div>
+        </div>
+        <div id="mp4-row" class="field hidden">
+          <label for="mp4-scale" title="Une vidéo 4K est trop lourde pour l'empilement : réduction (moyenne des pixels, moins de bruit) puis recadrage centré">Vidéo</label>
+          <div style="display:grid;gap:6px;">
+            <select id="mp4-scale" title="Réduction de la résolution"></select>
+            <select id="mp4-crop" title="Recadrage centré, après réduction"></select>
+          </div>
+        </div>
+        <div id="mp4-info" class="note hidden"></div>
+        <p class="note">Un fichier est lu dans le navigateur : rien n'est envoyé au Pi.</p>
+      </div>
+    </details>
+  </aside>
+
+  <!-- ── Image ───────────────────────────────────────────────────────── -->
+  <section class="view" aria-label="Aperçu du stack">
+    <div class="viewport" id="preview-box">
+      <canvas id="stack-canvas"></canvas>
+      <canvas id="live-canvas" hidden></canvas>
+      <span id="live-chip" class="view-chip" style="position:absolute;left:12px;bottom:12px;z-index:2;max-width:calc(100% - 24px);" hidden></span>
+      <span id="preview-placeholder" class="placeholder">En attente d'images…</span>
+      <div class="view-banner">
+        <div id="gpu-warn" class="warn-box hidden">
+          WebGPU indisponible — calculs sur le processeur (plus lent).<br>
+          <span id="gpu-reason"></span>
+        </div>
+      </div>
+      <div class="view-tools">
+        <button id="btn-live" aria-pressed="false" title="Direct de la caméra avant le lancement de l'empilement, avec les réglages de la page : seules les images retenues par la présélection de la carte si elle est active, toutes sinon">Direct</button>
+        <button id="btn-zoom" aria-pressed="false" title="Taille réelle (1 pixel = 1 pixel) ou ajustée à la fenêtre">1:1</button>
+        <button id="btn-fullscreen" aria-label="Plein écran" title="Plein écran">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="readout">
+      <div class="hist" title="Histogramme de l'image affichée (échelle logarithmique) ; écrêté = part des pixels éclairés qui atteignent le blanc">
+        <canvas id="hist-strip"></canvas>
+        <span id="hist-clip" class="clip"></span>
+      </div>
+      <pre id="stats" class="stats">—</pre>
+    </div>
+  </section>
+
+  <!-- ── Empilement et rendu ─────────────────────────────────────────── -->
+  <aside class="panel panel-right" aria-label="Empilement et rendu">
+    <div class="tabs" role="tablist">
+      <button role="tab" class="tab-capture" data-tab="capture" aria-selected="false">Capture</button>
+      <button role="tab" data-tab="stack" aria-selected="true">Empilement</button>
+      <button role="tab" data-tab="render" aria-selected="false">Rendu</button>
+    </div>
+    <div class="tab-panels">
+
+      <div class="tab-panel" data-panel="stack">
+        <div class="group-title">Cible</div>
+        <div class="field">
+          <label for="target-mode" title="Planète : le disque entier est dans le champ, chaque image est recentrée sur son barycentre. Surface : Lune ou Soleil en gros plan, disque partiel — la zone éclairée touche les bords, le décalage est mesuré par corrélation de phase avec l'image de référence. Choix gardé par le navigateur.">Cible</label>
+          <select id="target-mode">
+            <option value="disc" selected>Planète (disque entier)</option>
+            <option value="surface">Surface (Lune, Soleil)</option>
+          </select>
+        </div>
+
+        <div class="group-title">Sélection</div>
+        <div class="field">
+          <label for="selection-select" title="Fenêtre glissante : chaque image est comparée aux 50 dernières, une image empilée le reste. Pool élite : le stack contient toujours les N images les plus nettes de toute la session ; une meilleure remplace la pire, retirée exactement du stack.">Mode</label>
+          <select id="selection-select">
+            <option value="window" selected>Fenêtre glissante</option>
+            <option value="elite">Pool élite</option>
+          </select>
+        </div>
+        <div class="slider" id="quality-row">
+          <label for="quality-slider">Meilleures <span class="hint">des 50 dernières</span></label>
+          <input type="range" id="quality-slider" min="1" max="50" step="1" value="10">
+          <span class="range-val" id="quality-val">10 %</span>
+        </div>
+        <div class="slider hidden" id="pool-row">
+          <label for="pool-size">Taille du pool <span class="hint">meilleures de la session</span></label>
+          <input type="range" id="pool-size" min="10" max="1000" step="10" value="200">
+          <span class="range-val" id="pool-size-val">200</span>
+        </div>
+        <div class="note hidden" id="pool-mem"></div>
+
+        <div class="group-title">Alignement</div>
+        <div class="field">
+          <label for="align-mode">Points d'alignement</label>
+          <select id="align-mode">
+            <option value="none">Désactivés</option>
+            <option value="on" selected>Activés</option>
+          </select>
+        </div>
+        <div class="slider" id="align-radius-row">
+          <label for="align-radius" title="Chaque image est d'abord recentrée (barycentre de la planète, ou corrélation de phase en mode Surface : la dérive du suivi est rattrapée quelle que soit son amplitude) ; ce rayon ne couvre que l'écart restant : turbulence et imprécision du barycentre. L'augmenter ralentit l'alignement.">Rayon</label>
+          <input type="range" id="align-radius" min="8" max="256" step="8" value="16">
+          <span class="range-val" id="align-radius-val">16 px</span>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="render" hidden>
+        <div class="group-title">Étirement</div>
+        <div class="field check">
+          <label for="awb-toggle">Balance des blancs auto <span class="hint">sur l'image empilée</span></label>
+          <input type="checkbox" id="awb-toggle" checked>
+        </div>
+        <div class="slider">
+          <label for="stretch-lo">Fond de ciel <span class="hint">percentile noir</span></label>
+          <input type="range" id="stretch-lo" min="0" max="5" step="0.1" value="0.1">
+          <span class="range-val" id="stretch-lo-val">0.1 %</span>
+        </div>
+        <div class="slider">
+          <label for="stretch-hi" title="Percentile des pixels de la planète (et non de toute l'image) qui devient le blanc : 100 % = rien n'est écrêté à l'affichage.">Point blanc <span class="hint">percentile du disque</span></label>
+          <input type="range" id="stretch-hi" min="90" max="100" step="0.1" value="99.9">
+          <span class="range-val" id="stretch-hi-val">99.9 %</span>
+        </div>
+        <div class="slider">
+          <label for="stretch-gamma" title="Appliqué après l'étirement. Au-dessus de 1, les tons moyens s'assombrissent : les bandes et les détails d'une planète claire ressortent (l'ISP du Pi fait l'inverse, gamma ≈ 0,45). 1 = linéaire.">Gamma <span class="hint">&gt; 1 : moins clair</span></label>
+          <input type="range" id="stretch-gamma" min="0.5" max="3" step="0.05" value="1">
+          <span class="range-val" id="stretch-gamma-val">1.00</span>
+        </div>
+        <div class="slider">
+          <label for="stretch-beta">Arcsinh β <span class="hint">0 = linéaire</span></label>
+          <input type="range" id="stretch-beta" min="0" max="20" step="0.5" value="0">
+          <span class="range-val" id="stretch-beta-val">0</span>
+        </div>
+
+        <div class="group-title">Accentuation</div>
+        <div class="field check">
+          <label for="post-live" title="Applique ondelettes, débruitage et CLAHE à chaque aperçu pendant l'empilement (calcul sur le processeur, ~0,1–0,3 s par aperçu : aperçu un peu moins fluide)">En direct <span class="hint">sinon à la fin du stack</span></label>
+          <input type="checkbox" id="post-live">
+        </div>
+        <div class="field check">
+          <label for="lucky-net" title="Débruite l'empilement avant l'accentuation avec le réseau appris de la Multicam A7S (vidéos de planètes et de la Lune : deux moitiés des mêmes images gardées, sans image « propre »), calculé dans ce navigateur (carte graphique par WebGPU en HTTPS, sinon processeur, plus lent). Moins de grain : les ondelettes peuvent pousser plus fort. Le premier calcul charge le moteur et les modèles (~35 Mo, gardés en cache). Recalculé à chaque aperçu ; le FITS reste brut">Débruiter (réseau appris)</label>
+          <input type="checkbox" id="lucky-net">
+        </div>
+        <div class="slider">
+          <label for="lucky-sharp" title="Netteté apprise, appliquée à l'image débruitée : réseau entraîné à défaire le flou d'un empilement Lucky (diffraction, turbulence résiduelle) sur des images de sondes et de Hubble, sans chercher plus fin que l'échantillonnage. 100 % = correction apprise, moins = plus doux. Dosage sans recalcul ; les ondelettes restent disponibles en plus">Netteté apprise <span class="hint">réseau</span></label>
+          <input type="range" id="lucky-sharp" min="0" max="150" step="5" value="0">
+          <span class="range-val" id="lucky-sharp-val">non</span>
+        </div>
+        <div class="slider">
+          <label for="lucky-gen" title="Détails inventés, appliqués à l'image débruitée : réseau génératif entraîné à rendre des détails nets dans le style des images de sondes et de Hubble (festons, bords de bandes, cratères, rayons lunaires). Les détails sont plausibles, pas forcément réels. 100 % = correction apprise, moins = plus doux ; se cumule avec la netteté apprise. Dosage sans recalcul">Détails inventés <span class="hint">réseau</span></label>
+          <input type="range" id="lucky-gen" min="0" max="150" step="5" value="0">
+          <span class="range-val" id="lucky-gen-val">non</span>
+        </div>
+        <div id="lucky-net-status" class="note">Désactivé.</div>
+        <div class="slider">
+          <label for="wav-1">Ondelettes 1 <span class="hint">détail fin</span></label>
+          <input type="range" id="wav-1" min="0" max="10" step="0.1" value="0">
+          <span class="range-val" id="wav-1-val">0</span>
+        </div>
+        <div class="slider">
+          <label for="wav-2">Ondelettes 2 <span class="hint">moyen</span></label>
+          <input type="range" id="wav-2" min="0" max="10" step="0.1" value="0">
+          <span class="range-val" id="wav-2-val">0</span>
+        </div>
+        <div class="slider">
+          <label for="wav-3">Ondelettes 3 <span class="hint">large</span></label>
+          <input type="range" id="wav-3" min="0" max="10" step="0.1" value="0">
+          <span class="range-val" id="wav-3-val">0</span>
+        </div>
+        <div class="slider">
+          <label for="wav-4">Ondelettes 4 <span class="hint">très large</span></label>
+          <input type="range" id="wav-4" min="0" max="10" step="0.1" value="0">
+          <span class="range-val" id="wav-4-val">0</span>
+        </div>
+        <div class="slider">
+          <label for="wav-denoise">Débruitage <span class="hint">couche 1, × bruit</span></label>
+          <input type="range" id="wav-denoise" min="0" max="3" step="0.1" value="0">
+          <span class="range-val" id="wav-denoise-val">0</span>
+        </div>
+
+        <div class="group-title">Contraste et couleur</div>
+        <div class="slider">
+          <label for="contrast">Contraste <span class="hint">courbe en S</span></label>
+          <input type="range" id="contrast" min="0" max="100" step="1" value="0">
+          <span class="range-val" id="contrast-val">0 %</span>
+        </div>
+        <div class="slider">
+          <label for="clahe">CLAHE <span class="hint">contraste local</span></label>
+          <input type="range" id="clahe" min="0" max="100" step="1" value="0">
+          <span class="range-val" id="clahe-val">0 %</span>
+        </div>
+        <div class="slider">
+          <label for="saturation">Saturation</label>
+          <input type="range" id="saturation" min="0" max="300" step="5" value="100">
+          <span class="range-val" id="saturation-val">100 %</span>
+        </div>
+        <p class="note">Ondelettes et CLAHE agissent sur l'aperçu et le PNG ; le FITS reste brut.</p>
+      </div>
+
+    </div>
+  </aside>
+</div>
+
+<footer class="statusbar" aria-label="État">
+  <span data-status="source">Source <b>Caméra</b></span>
+  <span data-status="seen">Reçues <b>0</b></span>
+  <span data-status="kept">Retenues <b>0</b></span>
+  <span data-status="rate">Cadence <b>—</b></span>
+  <span class="spacer"></span>
+  <span data-status="gpu">Calcul <b>—</b></span>
+  <span data-status="pi-temp">Pi <b>—</b></span>
+  <span data-status="pi-power">Alimentation <b>—</b></span>
+</footer>
+
+<script src="/static/sensor_zone.js"></script>
+<script type="module">
+import { StreamingStacker } from './stacker.js';
+import { LuckyNets } from './nets_client.js';
+import { LivePreview } from './lucky_live.js';
+import { initShell } from './ui_shell.js';
+import { HistogramStrip, StatusBar } from './ui_widgets.js';
+import { SerFileSource, readSerHeader } from './ser_file_source.js';
+import { Mp4FileSource, readMp4Header, mp4OutputSize } from './mp4_file_source.js';
+import { detectGpu, ControlWs, savePng, saveFits, formatDate, wsUrl,
+         fillModeSelect, fillRoiSelect, parseRoi, ROI_CHOICES } from './ui_common.js';
+
+const WS_RAW = wsUrl('/ws/raw');
+
+const canvas       = document.getElementById('stack-canvas');
+const placeholder  = document.getElementById('preview-placeholder');
+const elStatus     = document.getElementById('ws-status');
+const elStats      = document.getElementById('stats');
+const elGain       = document.getElementById('gain-input');
+const elExpo       = document.getElementById('expo-input');
+const elSync       = document.getElementById('sync-camera');
+const elFormat     = document.getElementById('format-select');
+const elBitDepthRow = document.getElementById('bitdepth-row');
+const elQuality    = document.getElementById('quality-slider');
+const elQualityVal = document.getElementById('quality-val');
+const elAlignMode  = document.getElementById('align-mode');
+const elTarget     = document.getElementById('target-mode');
+try { const t = localStorage.getItem('lucky.target'); if (t === 'disc' || t === 'surface') elTarget.value = t; } catch {}
+elTarget.addEventListener('change', () => {
+    try { localStorage.setItem('lucky.target', elTarget.value); } catch {}
+    stacker?.setTarget(elTarget.value);
+});
+const elAwb        = document.getElementById('awb-toggle');
+const elStretchLo    = document.getElementById('stretch-lo');
+const elStretchLoVal = document.getElementById('stretch-lo-val');
+const elStretchBeta  = document.getElementById('stretch-beta');
+const elStretchBetaVal = document.getElementById('stretch-beta-val');
+const elStretchHi    = document.getElementById('stretch-hi');
+const elStretchHiVal = document.getElementById('stretch-hi-val');
+const elGamma        = document.getElementById('stretch-gamma');
+const elGammaVal     = document.getElementById('stretch-gamma-val');
+const elExpoStats    = document.getElementById('expo-stats');
+const btnStart     = document.getElementById('btn-start');
+const elWav        = [1, 2, 3, 4].map((j) => document.getElementById(`wav-${j}`));
+const elWavDenoise = document.getElementById('wav-denoise');
+const elContrast   = document.getElementById('contrast');
+const elClahe      = document.getElementById('clahe');
+const elSaturation = document.getElementById('saturation');
+// Accentuation en direct : choix gardé d'une visite à l'autre
+const elPostLive = document.getElementById('post-live');
+try { elPostLive.checked = localStorage.getItem('lucky.postLive') === '1'; } catch {}
+elPostLive.addEventListener('change', () => {
+    try { localStorage.setItem('lucky.postLive', elPostLive.checked ? '1' : '0'); } catch {}
+    view()?.setPostLive(elPostLive.checked);
+});
+// Réseaux appris de la Multicam A7S calculés dans le navigateur (lucky_onnx.js),
+// avant les ondelettes ; choix gardés d'une visite à l'autre
+const elLuckyNet = document.getElementById('lucky-net'), elLuckyNetStatus = document.getElementById('lucky-net-status');
+const elLuckySharp = document.getElementById('lucky-sharp'), elLuckyGen = document.getElementById('lucky-gen');
+try { elLuckyNet.checked = localStorage.getItem('lucky.net') === '1'; } catch {}
+try { const v = localStorage.getItem('lucky.sharp'); if (v != null) elLuckySharp.value = v; } catch {}
+try { const v = localStorage.getItem('lucky.gen'); if (v != null) elLuckyGen.value = v; } catch {}
+const luckySharp = () => parseInt(elLuckySharp.value) / 100;
+const luckyGen = () => parseInt(elLuckyGen.value) / 100;
+const showLuckySharp = () => {
+    for (const el of [elLuckySharp, elLuckyGen]) {
+        document.getElementById(`${el.id}-val`).textContent = el.value === '0' ? 'non' : `${el.value} %`;
+    }
+};
+showLuckySharp();
+// moteur des réseaux pour le stacker (setNpuBackend) : un seul objet
+let luckyAvail = null, luckyBackend = null;
+LuckyNets.probe().catch(() => ({})).then((a) => {
+    luckyAvail = a;
+    if (a.available) luckyBackend = { lucky: new LuckyNets() };
+    const v = netView();
+    if (v) applyLuckyNet(v, false);
+    showLuckyNet();
+});
+// le direct (avant lancement) n'est pas traité : seulement un empilement
+const netView = () => { const v = view(); return v && v !== liveView ? v : null; };
+const LUCKY_EP = { webgpu: 'WebGPU', wasm: 'processeur' };
+function showLuckyNet() {
+    elLuckyNet.disabled = luckyAvail?.available === false;
+    elLuckySharp.disabled = luckyAvail?.sharp === false;
+    elLuckyGen.disabled = luckyAvail?.gen === false;
+    if (luckyAvail && !luckyAvail.available) {
+        elLuckyNetStatus.textContent = 'Modèles absents (opt/minicam/web/onnx, web/ort).';
+        return;
+    }
+    const v = netView(), st = v?.npuState ?? (elLuckyNet.checked || luckySharp() > 0 || luckyGen() > 0 ? 'stale' : 'off');
+    const e = v?.npuInfo, i = e?.lucky ? { ...e.lucky, totalMs: e.totalMs } : e;
+    elLuckyNetStatus.textContent = {
+        off: 'Désactivé.',
+        unavailable: 'Image non traitable.',
+        busy: 'Calcul en cours dans le navigateur…',
+        stale: 'En attente du prochain aperçu.',
+        error: `Erreur : ${i?.error ?? '?'}`,
+        ready: i?.ms ? `Fait (${LUCKY_EP[i.engine] ?? i.engine}) : débruitage ${i.ms.npu} ms`
+            + (i.ms.npu_sharp != null ? `, netteté ${i.ms.npu_sharp} ms` : '')
+            + (i.ms.npu_gen != null ? `, détails inventés ${i.ms.npu_gen} ms` : '')
+            + `, total ${(i.totalMs / 1000).toFixed(1)} s.` : 'Fait.',
+    }[st] ?? st;
+}
+function applyLuckyNet(s, listen = true) {
+    s.setNpuBackend(luckyBackend);
+    s.setNpuLucky(!!luckyBackend && elLuckyNet.checked);
+    s.setNpuLuckySharp(luckyBackend && luckyAvail?.sharp ? luckySharp() : 0);
+    s.setNpuLuckyGen(luckyBackend && luckyAvail?.gen ? luckyGen() : 0);
+    if (listen) s.addEventListener('npu', showLuckyNet);
+}
+elLuckySharp.addEventListener('input', () => {
+    try { localStorage.setItem('lucky.sharp', elLuckySharp.value); } catch {}
+    showLuckySharp();
+    netView()?.setNpuLuckySharp(luckyBackend ? luckySharp() : 0);
+    showLuckyNet();
+});
+elLuckyGen.addEventListener('input', () => {
+    try { localStorage.setItem('lucky.gen', elLuckyGen.value); } catch {}
+    showLuckySharp();
+    netView()?.setNpuLuckyGen(luckyBackend ? luckyGen() : 0);
+    showLuckyNet();
+});
+elLuckyNet.addEventListener('change', () => {
+    try { localStorage.setItem('lucky.net', elLuckyNet.checked ? '1' : '0'); } catch {}
+    netView()?.setNpuLucky(!!luckyBackend && elLuckyNet.checked);
+    showLuckyNet();
+});
+const postValues = () => ({
+    wavelets:       elWav.map((e) => parseFloat(e.value)),
+    waveletDenoise: parseFloat(elWavDenoise.value),
+    contrast:       parseInt(elContrast.value) / 100,
+    clahe:          parseInt(elClahe.value) / 100,
+    saturation:     parseInt(elSaturation.value) / 100,
+});
+for (const el of [...elWav, elWavDenoise, elContrast, elClahe, elSaturation]) {
+    el.addEventListener('input', () => {
+        document.getElementById(`${el.id}-val`).textContent =
+            el.value + (el === elContrast || el === elClahe || el === elSaturation ? ' %' : '');
+        const s = view();
+        if (!s) return;
+        const v = postValues();
+        s.setWavelets(v.wavelets, v.waveletDenoise);
+        s.setContrast(v.contrast);
+        s.setClahe(v.clahe);
+        s.setSaturation(v.saturation);
+    });
+}
+const btnStop      = document.getElementById('btn-stop');
+const btnReset     = document.getElementById('btn-reset');
+const btnSavePng   = document.getElementById('btn-save-png');
+const btnSaveFits  = document.getElementById('btn-save-fits');
+const elSerFile    = document.getElementById('ser-file');
+const btnSerClear  = document.getElementById('ser-clear');
+
+const elMp4Row   = document.getElementById('mp4-row');
+const elMp4Scale = document.getElementById('mp4-scale');
+const elMp4Crop  = document.getElementById('mp4-crop');
+const elMp4Info  = document.getElementById('mp4-info');
+const isMp4 = (f) => /\.(mp4|mov|m4v)$/i.test(f?.name ?? '');
+let mp4Header = null;   // en-tête de la vidéo choisie (démultiplexée)
+
+// Réduction et recadrage proposés pour la vidéo : sortie ≤ ~2 Mpx
+function fillMp4Selects(h) {
+    const prevScale = elMp4Scale.value, prevCrop = elMp4Crop.value;
+    elMp4Scale.innerHTML = '';
+    for (const k of [1, 2, 3, 4])
+        elMp4Scale.add(new Option(k === 1 ? `Pleine résolution (${h.width}×${h.height})`
+            : `÷${k} (${Math.floor(h.width / k)}×${Math.floor(h.height / k)})`, String(k)));
+    const auto = [1, 2, 3, 4].find((k) => (h.width / k) * (h.height / k) <= 2.1e6) ?? 4;
+    elMp4Scale.value = [...elMp4Scale.options].some((o) => o.value === prevScale) && mp4Header === h ? prevScale : String(auto);
+    fillMp4Crop(h, prevCrop);
+}
+function fillMp4Crop(h, prev = elMp4Crop.value) {
+    const k = parseInt(elMp4Scale.value);
+    fillRoiSelect(elMp4Crop, Math.floor(h.width / k), Math.floor(h.height / k),
+                  [[1920, 1440], [1600, 1200], [1280, 960], ...ROI_CHOICES.lucky]);
+    if ([...elMp4Crop.options].some((o) => o.value === prev)) elMp4Crop.value = prev;
+}
+function mp4Choice() {
+    return { scale: parseInt(elMp4Scale.value) || 1, crop: parseRoi(elMp4Crop.value) };
+}
+function updateMp4Info() {
+    if (!mp4Header) return;
+    const { scale, crop } = mp4Choice();
+    const o = mp4OutputSize(mp4Header, scale, crop);
+    serInfo = { w: o.width, h: o.height, bpp: 4 };
+    elMp4Info.textContent = `${mp4Header.frames} images, ${mp4Header.fps.toFixed(1)} i/s, ${mp4Header.codec} → empilement en ${o.width}×${o.height}`;
+    updateSelectionUi();
+}
+elMp4Scale.addEventListener('change', () => { fillMp4Crop(mp4Header); updateMp4Info(); });
+elMp4Crop.addEventListener('change', updateMp4Info);
+
+elSerFile.addEventListener('change', async () => {
+    // pool élite : une image SER est conservée telle que lue (Bayer 8/16 bits ou RGBA 8 bits)
+    serInfo = null;
+    mp4Header = null;
+    const f = elSerFile.files[0];
+    elMp4Row.classList.toggle('hidden', !isMp4(f));
+    elMp4Info.classList.toggle('hidden', !isMp4(f));
+    elMp4Info.textContent = '';
+    if (f && isMp4(f)) {
+        elMp4Info.textContent = 'Lecture de la vidéo…';
+        try {
+            const h = await readMp4Header(f);
+            fillMp4Selects(h);
+            mp4Header = h;
+            updateMp4Info();
+        } catch (e) {
+            elMp4Info.textContent = 'Vidéo illisible : ' + e.message;
+        }
+    } else if (f) {
+        try {
+            const h = await readSerHeader(f);
+            serInfo = { w: h.width, h: h.height, bpp: h.bayer ? h.bytesPx : 4 };
+        } catch {}
+    }
+    updateSelectionUi();
+    btnSerClear.classList.toggle('hidden', !elSerFile.files.length);
+});
+btnSerClear.addEventListener('click', () => {
+    elSerFile.value = '';
+    btnSerClear.classList.add('hidden');
+    serInfo = null;
+    mp4Header = null;
+    elMp4Row.classList.add('hidden');
+    elMp4Info.classList.add('hidden');
+    updateSelectionUi();
+});
+
+let stacker   = null;
+
+// Pause : l'empilement s'arrête, le stack et les réglages restent actifs ;
+// pose ou gain changés pendant la pause -> images ignorées à la reprise
+const btnPause = document.getElementById('btn-pause');
+let pauseChanged = false, statusBeforePause = null;
+function showPause() {
+    const p = !!stacker?.paused;
+    btnPause.querySelector('svg').innerHTML = p ? '<path d="M7 4l13 8-13 8z"/>'
+        : '<rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>';
+    btnPause.querySelector('span').textContent = p ? 'Reprendre' : 'Pause';
+    btnPause.classList.toggle('btn-primary', p);
+}
+btnPause.addEventListener('click', () => {
+    if (!stacker) return;
+    if (!stacker.paused) {
+        stacker.pause();
+        pauseChanged = false;
+        statusBeforePause = { cls: elStatus.className, text: elStatus.textContent };
+        elStatus.className = 'badge connecting';
+        elStatus.textContent = 'En pause';
+    } else {
+        stacker.resume({ flush: pauseChanged ? 3 : 0 });
+        if (statusBeforePause) { elStatus.className = statusBeforePause.cls; elStatus.textContent = statusBeforePause.text; }
+    }
+    showPause();
+});
+// Dernier stack arrêté : reste affiché et réglable (ondelettes, étirement, export).
+let lastStacker = null;
+// Direct avant lancement : rendu par un stacker non démarré (liveView), qui
+// reçoit les réglages d'étirement tant que le direct est montré.
+let liveView  = null;
+let liveShown = false;
+const view = () => stacker ?? (liveShown ? liveView : lastStacker);
+let totalSeen = 0;
+let accepted  = 0;
+
+
+// GPU check
+
+// Histogramme de l'image affichée et barre d'état
+const histStrip = new HistogramStrip(canvas, document.getElementById('hist-strip'), document.getElementById('hist-clip'));
+histStrip.start();
+const sbar = new StatusBar();
+sbar.watchHealth();
+const frameRate = sbar.rateMeter();
+function updateStatusBar() {
+    const v = view();
+    const kept = v?.eliteStats ? v.eliteStats.size : (v?.stackedCount ?? 0);
+    const fr = (n) => n.toLocaleString('fr-FR');
+    sbar.set('seen', fr(totalSeen));
+    sbar.set('kept', totalSeen ? `${fr(kept)} (${Math.round(kept / totalSeen * 100)} %)` : fr(kept));
+    const r = stacker ? frameRate.value() : 0;
+    sbar.set('rate', r > 0 ? `${r.toFixed(1).replace('.', ',')} i/s` : '—');
+}
+setInterval(updateStatusBar, 1000);
+
+detectGpu().then(({ ok, reason, name, emulated }) => {
+    sbar.set('gpu', ok ? (name || 'GPU') : 'processeur', ok ? null : 'warn');
+    if (!ok) {
+        document.getElementById('gpu-warn').classList.remove('hidden');
+        document.getElementById('gpu-reason').textContent = reason;
+    }
+});
+
+// Camera WS
+const ctrlWs = new ControlWs();
+ctrlWs.onStatus = (msg) => {
+    if (msg.raw_modes_info) fillModes(msg.raw_modes_info, msg.raw_mode);
+    else if (msg.cmd === 'ack' && msg.raw_mode) ctrlWs.requestStatus();   // mode changé : dimensions à jour
+    if (msg.gain !== undefined) elGain.value = parseFloat(msg.gain).toFixed(1);
+    if (msg.exposure_ms !== undefined) elExpo.value = parseFloat(msg.exposure_ms).toFixed(1);
+    elStatus.className  = 'badge connected';
+    elStatus.textContent = 'Connecté';
+};
+ctrlWs.onError = () => {
+    elStatus.className  = 'badge disconnected';
+    elStatus.textContent = 'WS erreur';
+};
+ctrlWs.connect();
+
+// Sync gain/expo to camera when changed (if checkbox checked)
+elGain.addEventListener('change', () => {
+    if (elSync.checked) ctrlWs.setGain(parseFloat(elGain.value));
+    if (stacker) stacker.flush(3);
+    if (stacker?.paused) pauseChanged = true;
+});
+elExpo.addEventListener('change', () => {
+    if (elSync.checked) ctrlWs.setExposure(parseFloat(elExpo.value));
+    if (stacker) stacker.flush(3);
+    if (stacker?.paused) pauseChanged = true;
+});
+
+// Sélection : fenêtre glissante (curseur %) ou pool élite (curseur taille)
+const elSelection = document.getElementById('selection-select');
+const elPoolSize  = document.getElementById('pool-size');
+const elPoolVal   = document.getElementById('pool-size-val');
+const elPoolMem   = document.getElementById('pool-mem');
+try {
+    const sel = localStorage.getItem('lucky.selection'), n = localStorage.getItem('lucky.poolSize');
+    if (sel === 'elite' || sel === 'window') elSelection.value = sel;
+    if (n) elPoolSize.value = n;
+} catch {}
+// Mémoire du pool : une copie de l'image d'origine par membre (ROI, profondeur)
+const POOL_BUDGET = Math.min(1536, ((navigator.deviceMemory ?? 4) * 1024) / 4) * 2 ** 20;
+let modeSize = null;   // [w, h] du mode capteur courant (statut caméra)
+let serInfo = null;    // fichier SER choisi : { w, h, bpp } de l'image conservée
+function frameBytes() {
+    if (serInfo) return serInfo.w * serInfo.h * serInfo.bpp;
+    const roi = parseRoi(elRoi.value);
+    const [w, h] = roi ?? modeSize ?? [640, 480];
+    const fmt = elFormat.value;
+    const bpp = fmt === 'raw' ? (parseInt(elBitDepth.value) === 8 ? 1 : 2) : fmt === 'png' ? 1.5 : 0.3;
+    return w * h * bpp;
+}
+function poolCapacity(n) { return Math.max(10, Math.min(n, Math.floor(POOL_BUDGET / frameBytes()))); }
+function updateSelectionUi() {
+    const elite = elSelection.value === 'elite';
+    document.getElementById('quality-row').classList.toggle('hidden', elite);
+    document.getElementById('pool-row').classList.toggle('hidden', !elite);
+    elPoolMem.classList.toggle('hidden', !elite);
+    const n = parseInt(elPoolSize.value), cap = poolCapacity(n);
+    elPoolVal.textContent = n;
+    const mb = (cap * frameBytes() / 2 ** 20).toFixed(0);
+    elPoolMem.textContent = cap < n
+        ? `Mémoire limitée : pool ramené à ${cap} images (~${mb} Mo)`
+        : `Mémoire du pool : ~${mb} Mo (copie des images retenues)`;
+}
+elSelection.addEventListener('change', () => {
+    try { localStorage.setItem('lucky.selection', elSelection.value); } catch {}
+    updateSelectionUi();
+});
+elPoolSize.addEventListener('input', () => {
+    try { localStorage.setItem('lucky.poolSize', elPoolSize.value); } catch {}
+    updateSelectionUi();
+});
+
+// Range sliders
+elQuality.addEventListener('input', () => {
+    const v = parseInt(elQuality.value);
+    elQualityVal.textContent = v + ' %';
+    if (stacker) stacker._qualityThreshold = v / 100;
+});
+const elAlignRadius    = document.getElementById('align-radius');
+const elAlignRadiusVal = document.getElementById('align-radius-val');
+const elAlignRadiusRow = document.getElementById('align-radius-row');
+
+elAlignMode.addEventListener('change', () => {
+    elAlignRadiusRow.classList.toggle('hidden', elAlignMode.value === 'none');
+    if (stacker) stacker.setAlignMode(elAlignMode.value);
+});
+
+elAlignRadius.addEventListener('input', () => {
+    const v = parseInt(elAlignRadius.value);
+    elAlignRadiusVal.textContent = v + ' px';
+    if (stacker) stacker.setSearchRadius(v);
+});
+
+elAwb.addEventListener('change', () => {
+    view()?.setAWB(elAwb.checked);
+});
+
+function stretchValues() {
+    return {
+        lo:   parseFloat(elStretchLo.value)   / 100,
+        hi:   parseFloat(elStretchHi.value)   / 100,
+        beta: parseFloat(elStretchBeta.value),
+    };
+}
+elStretchLo.addEventListener('input', () => {
+    elStretchLoVal.textContent = parseFloat(elStretchLo.value).toFixed(1) + ' %';
+    const { lo, hi, beta } = stretchValues();
+    view()?.setStretch(lo, hi, beta);
+});
+elStretchBeta.addEventListener('input', () => {
+    const v = parseFloat(elStretchBeta.value);
+    elStretchBetaVal.textContent = v === 0 ? '0 (linéaire)' : v.toFixed(1);
+    view()?.setStretchBeta(v);
+});
+elGamma.addEventListener('input', () => {
+    elGammaVal.textContent = parseFloat(elGamma.value).toFixed(2);
+    view()?.setGamma(parseFloat(elGamma.value));
+});
+elStretchHi.addEventListener('input', () => {
+    elStretchHiVal.textContent = parseFloat(elStretchHi.value).toFixed(1) + ' %';
+    const { lo, hi, beta } = stretchValues();
+    view()?.setStretch(lo, hi, beta);
+});
+
+const elBitDepth = document.getElementById('bitdepth-select');
+elBitDepth.addEventListener('change', () => {
+    if (stacker) {
+        stacker._receiver?.setBitDepth(parseInt(elBitDepth.value));
+        stacker.flush(3);
+        if (stacker._initialized) stacker.reset();
+    }
+});
+
+// Compression sans perte du RAW (zstd) : gain ×3 environ sur une planète
+// sur fond noir, faible sur une scène texturée.
+const elCompression    = document.getElementById('compression-select');
+const elCompressionRow = document.getElementById('compression-row');
+elCompression.addEventListener('change', () => stacker?.setCompression(elCompression.value));
+
+const elPreselect = document.getElementById('preselect-select');
+elPreselect.addEventListener('change', () => stacker?.setPreselect(parseFloat(elPreselect.value)));
+
+// « Pi : envoyées / capturées » quand la présélection est active
+function preselLine() {
+    const m = view()?.lastMeta;
+    if (!m?.presel_analyzed) return '';
+    const skipped = m.presel_skipped ? `, ${m.presel_skipped} non analysées` : '';
+    return `\nPi : ${m.presel_sent} envoyées / ${m.presel_analyzed} analysées${skipped} (garde ${Math.round(m.presel_keep * 100)} %)`;
+}
+
+function updateRawRows() {
+    elBitDepthRow.classList.toggle('hidden', elFormat.value !== 'raw');
+    elCompressionRow.classList.toggle('hidden', elFormat.value !== 'raw');
+}
+elFormat.addEventListener('change', () => {
+    updateRawRows();
+    if (stacker) stacker.setFormat(elFormat.value);
+});
+updateRawRows();
+
+// Mode capteur et ROI (mêmes listes que Live Stack, recadrages planétaires)
+const elMode = document.getElementById('mode-select');
+function fillModes(info, current) {
+    fillModeSelect(elMode, info, current);
+    const cur = info.find((m) => m.name === current);
+    if (cur) {
+        modeSize = [cur.width, cur.height];
+        fillRoiSelect(elRoi, cur.width, cur.height, ROI_CHOICES.lucky);
+        updateSelectionUi();
+    }
+}
+elMode.addEventListener('change', () => { if (elMode.value) ctrlWs.setMode(elMode.value); });
+
+const elRoi = document.getElementById('roi-select');
+elRoi.addEventListener('change', () => {
+    if (stacker) {
+        const roi = parseRoi(elRoi.value);
+        stacker.setRoi(roi?.[0] ?? null, roi?.[1] ?? null);
+    }
+});
+// estimation mémoire du pool : dépend du ROI, de la profondeur et du format
+for (const el of [elRoi, elBitDepth, elFormat]) el.addEventListener('change', updateSelectionUi);
+updateSelectionUi();
+
+// Niveau de la planète et saturation (50 dernières images analysées)
+function updateExposure() {
+    const e = view()?.exposureStats;
+    if (!e) { elExpoStats.textContent = ''; return; }
+    const src = e.format === 'raw' ? 'capteur' : 'ISP';
+    const pct = (e.peak * 100).toFixed(0);
+    const clip = (e.clipped * 100).toFixed(e.clipped < 0.01 ? 2 : 1);
+    let advice = '';
+    if (e.format === 'raw') {
+        if (e.clipped > 0.001 || e.peak >= 0.98) advice = '  ⚠ saturation : baisser la pose ou le gain';
+        else if (e.peak > 0.9) advice = '  ⚠ proche de la saturation';
+        else if (e.peak < 0.4) advice = '  (sous-exposé : la pose ou le gain peuvent monter)';
+    }
+    elExpoStats.textContent = `Niveau max (${src}) : ${pct} %  |  pixels écrêtés : ${clip} %${advice}`;
+    elExpoStats.style.color = advice.startsWith('  ⚠') ? '#e8a33a' : '';
+}
+
+function updateStats() {
+    updateExposure();
+    const el = view()?.eliteStats;
+    if (el) {
+        const v = view();
+        const expS  = v._totalExpMs > 0 ? (v._totalExpMs / 1000).toFixed(1) : '—';
+        elStats.textContent =
+            `Pool élite : ${el.size} / ${el.capacity} images  |  vues : ${totalSeen}\n` +
+            `Score : ${v.lastSharpness.toFixed(4)}  |  Seuil du pool : ${el.minScore.toFixed(4)}\n` +
+            `Remplacements : ${el.replaced}  |  Mémoire : ${(el.bytes / 2 ** 20).toFixed(0)} Mo  |  Exposition : ${expS} s`
+            + preselLine();
+        return;
+    }
+    const sc     = stacker?.stackedCount ?? 0;
+    const rate   = totalSeen > 0 ? (accepted / totalSeen * 100).toFixed(1) : '0.0';
+    const score  = stacker ? stacker.lastSharpness.toFixed(4) : '—';
+    const thresh = (stacker?.currentThreshold ?? 0).toFixed(4);
+    const expS   = stacker?._totalExpMs > 0 ? (stacker._totalExpMs / 1000).toFixed(1) : '—';
+    const gainM  = stacker?._stackedCount > 0 ? (stacker._gainSum / stacker._stackedCount).toFixed(1) : '—';
+    elStats.textContent =
+        `Acceptées : ${sc} / ${totalSeen}  (${rate} %)\n` +
+        `Score : ${score}  |  Seuil adaptatif : ${thresh}\n` +
+        `Exposition : ${expS} s  |  Gain moy. : ${gainM}` + preselLine();
+}
+
+// Direct avant le lancement (lucky_live.js) : même flux et mêmes réglages que
+// l'empilement, donc les images retenues par la présélection de la carte.
+const liveCanvas = document.getElementById('live-canvas');
+const elLiveChip = document.getElementById('live-chip');
+const btnLive    = document.getElementById('btn-live');
+const live = new LivePreview(liveCanvas, (t) => { elLiveChip.textContent = t; }, {
+    render: (img, meta, lock) => liveView?.showFrame(img, lock),
+    stretch: (sample, lock) => liveView?.liveStretchParams(sample, lock) ?? null,
+});
+// Réglages d'étirement (balance, percentiles, β, gamma) : direct et stack
+function displayOptions() {
+    const { lo, hi, beta } = stretchValues();
+    return { awb: elAwb.checked, stretchLow: lo, stretchHigh: hi, stretchBeta: beta,
+             gamma: parseFloat(elGamma.value), discWhite: true };
+}
+function applyDisplay(s) {
+    const o = displayOptions();
+    s.setAWB(o.awb);
+    s.setStretch(o.stretchLow, o.stretchHigh, o.stretchBeta);
+    s.setGamma(o.gamma);
+}
+let liveWanted = false;  // Pi Zero 2 W : flux RAW seulement à la demande
+try { liveWanted = localStorage.getItem('lucky.live') === '1'; } catch {}
+
+function liveSettings() {
+    return {
+        wsUrl: WS_RAW, roi: parseRoi(elRoi.value), bitDepth: parseInt(elBitDepth.value),
+        format: elFormat.value, compression: elCompression.value,
+        preselect: parseFloat(elPreselect.value) || 0,
+    };
+}
+function liveOff() {
+    live.stop();
+    if (liveShown && lastStacker) applyDisplay(lastStacker);
+    liveShown = false;
+    liveCanvas.hidden = true;
+    elLiveChip.hidden = true;
+    canvas.hidden = false;
+    histStrip.setSource(canvas);
+}
+async function liveSync() {
+    btnLive.setAttribute('aria-pressed', String(liveWanted));
+    const on = liveWanted && !stacker && !elSerFile.files[0];
+    if (!on) {
+        liveOff();
+        if (!lastStacker) placeholder.style.display = '';
+        return;
+    }
+    if (!liveView) {
+        liveView = new StreamingStacker({ mode: 'lucky', canvas: liveCanvas, options: displayOptions() });
+        liveView.addEventListener('settings', () => live.relock());
+    }
+    else if (!liveShown) applyDisplay(liveView);
+    liveShown = true;
+    canvas.hidden = true;
+    liveCanvas.hidden = false;
+    histStrip.setSource(liveCanvas);
+    elLiveChip.hidden = false;
+    placeholder.style.display = 'none';
+    if (live.running) return;
+    elLiveChip.textContent = 'Direct · connexion…';
+    try { await live.start(liveSettings()); }
+    catch (e) { elLiveChip.textContent = `Direct indisponible : ${e.message}`; }
+}
+btnLive.addEventListener('click', () => {
+    liveWanted = !liveWanted;
+    try { localStorage.setItem('lucky.live', liveWanted ? '1' : '0'); } catch {}
+    liveSync();
+});
+for (const el of [elRoi, elBitDepth, elFormat, elCompression, elPreselect]) {
+    el.addEventListener('change', () => { if (live.running) live.update(liveSettings()); });
+}
+elSerFile.addEventListener('change', () => liveSync());
+liveSync();
+
+// Start stacking
+btnStart.addEventListener('click', async () => {
+    // Un stack déjà en cours (double clic…) serait orphelin : flux /ws/raw et
+    // workers continueraient sans pouvoir être arrêtés.
+    if (stacker) { stacker.stop(); stacker = null; }
+    liveOff();   // le direct cède le flux /ws/raw à l'empilement
+    if (isMp4(elSerFile.files[0]) && !mp4Header) {
+        elStats.textContent = elMp4Info.textContent || 'Vidéo illisible';
+        return;
+    }
+    btnStart.classList.add('hidden');
+    btnStop.classList.remove('hidden');
+    btnPause.classList.remove('hidden');
+    btnReset.disabled    = true;
+    btnSavePng.disabled  = true;
+    btnSaveFits.disabled = true;
+    placeholder.style.display = '';
+    totalSeen = 0; accepted = 0;
+    updateStats();
+    elStatus.className   = 'badge connecting';
+    elStatus.textContent = 'Connexion flux…';
+
+    elAlignMode.disabled   = true;
+    elAlignRadius.disabled = true;
+    elBitDepth.disabled    = true;
+    elRoi.disabled         = true;
+    elMode.disabled        = true;
+    elFormat.disabled      = true;
+    elSelection.disabled   = true;
+    elPoolSize.disabled    = true;
+    lastStacker = null;
+    stacker = new StreamingStacker({
+        mode:    'lucky',
+        canvas,
+        options: {
+            qualityThreshold: parseInt(elQuality.value) / 100,
+            selection:        elSelection.value,
+            poolSize:         poolCapacity(parseInt(elPoolSize.value)),
+            alignMode:        elAlignMode.value,
+            target:           elTarget.value,
+            searchRadius:     parseInt(elAlignRadius.value),
+            bitDepth:         parseInt(elBitDepth.value),
+            roi:              parseRoi(elRoi.value),
+            format:           elFormat.value,
+            compression:      elCompression.value,
+            preselect:        parseFloat(elPreselect.value),
+            awb:              elAwb.checked,
+            stretchLow:       parseFloat(elStretchLo.value) / 100,
+            stretchHigh:      parseFloat(elStretchHi.value) / 100,
+            stretchBeta:      parseFloat(elStretchBeta.value),
+            gamma:            parseFloat(elGamma.value),
+            discWhite:        true,
+            ...postValues(),
+            postLive:         elPostLive.checked,
+            // Pas de cadence fixe : le Pi envoie au maximum, régulé par un
+            // buffer de 8 images (aucune image perdue en Lucky Stack).
+            flowCredits:      8,
+        },
+    });
+
+    stacker.addEventListener('frame', (ev) => {
+        totalSeen++;
+        if (ev.detail.accepted) accepted++;
+        frameRate.tick();
+        updateStats();
+        updateStatusBar();
+    });
+
+    applyLuckyNet(stacker);
+    stacker.addEventListener('preview', () => {
+        updateStats();   // compteurs après empilement (l'événement 'frame' les précède)
+        placeholder.style.display = 'none';
+        btnSavePng.disabled  = false;
+        btnSaveFits.disabled = false;
+    });
+
+    stacker.addEventListener('error', (ev) => {
+        elStats.textContent = 'Erreur : ' + ev.detail.message;
+    });
+
+    const serFile = elSerFile.files[0];
+    const kind = isMp4(serFile) ? 'MP4' : 'SER';
+    sbar.set('source', serFile ? `${kind} · ${serFile.name}` : 'Caméra');
+    const fileOpts = {
+        onProgress: (i, n) => { elStatus.textContent = `${kind} ${i} / ${n}`; },
+        onEnd: () => {
+            elStatus.className   = 'badge disconnected';
+            elStatus.textContent = `${kind} terminé`;
+            stacker?.finish().then(updateStats);
+        },
+    };
+    const source = !serFile ? WS_RAW
+        : kind === 'MP4' ? new Mp4FileSource(serFile, { ...mp4Choice(), ...fileOpts })
+        : new SerFileSource(serFile, fileOpts);
+    elSerFile.disabled = true;
+    elMp4Scale.disabled = elMp4Crop.disabled = true;
+    try {
+        await stacker.start(source);
+        elStatus.className   = 'badge connected';
+        elStatus.textContent = serFile ? `Lecture ${kind}` : 'Flux actif';
+        if (serFile) {
+            const h = source.header;
+            console.log(`[${kind}] ${serFile.name} : ${h.width}×${h.height}, ${h.depth} bits, ${kind === 'MP4' ? h.codec : 'ColorID ' + h.colorId}, ${h.frames} images`);
+        }
+    } catch (e) {
+        elStats.textContent  = 'Erreur connexion : ' + e.message;
+        elStatus.className   = 'badge disconnected';
+        elStatus.textContent = 'Déconnecté';
+        _resetUI();
+    }
+});
+
+btnStop.addEventListener('click', async () => {
+    // Garder le stack : plus de nouvelles images, relecture complète du stack
+    // (finish) tant que le worker existe, puis arrêt du flux et des workers.
+    const s = stacker;
+    stacker = null;
+    if (s) {
+        s.pause();
+        try { await s.finish(); } catch (e) { console.warn('[Stack] finish:', e); }
+        s.stop();
+    }
+    lastStacker = s;
+    updateStats();
+    elAlignMode.disabled   = false;
+    elAlignRadius.disabled = false;
+    elBitDepth.disabled    = false;
+    elRoi.disabled         = false;
+    elMode.disabled        = false;
+    elFormat.disabled      = false;
+    elSelection.disabled   = false;
+    elPoolSize.disabled    = false;
+    elStatus.className   = 'badge disconnected';
+    elStatus.textContent = 'Déconnecté';
+    _resetUI();
+    btnReset.disabled = false;
+    liveSync();
+});
+
+btnReset.addEventListener('click', () => {
+    lastStacker = null;
+    totalSeen = 0; accepted = 0;
+    updateStats();
+    btnSavePng.disabled  = true;
+    btnSaveFits.disabled = true;
+    placeholder.style.display = '';
+    const ctx = canvas.getContext('2d');
+    ctx?.clearRect(0, 0, canvas.width, canvas.height);
+});
+
+btnSavePng.addEventListener('click', () => {
+    savePng(liveShown ? liveCanvas : canvas, `lucky_${formatDate()}.png`);
+});
+
+btnSaveFits.addEventListener('click', async () => {
+    if (!view()) return;
+    btnSaveFits.disabled = true;
+    try {
+        const result = await view().getStackResult();
+        saveFits(result, `lucky_${formatDate()}.fits`);
+    } catch (e) {
+        elStats.textContent = 'Erreur FITS : ' + e.message;
+    } finally {
+        btnSaveFits.disabled = false;
+    }
+});
+
+function _resetUI() {
+    elSerFile.disabled = false;
+    elMp4Scale.disabled = elMp4Crop.disabled = false;
+    btnStart.classList.remove('hidden');
+    btnStop.classList.add('hidden');
+    btnPause.classList.add('hidden');
+    showPause();
+    btnReset.disabled = false;
+}
+
+initShell({ tabsKey: 'lucky.tab', defaultTab: 'stack' });
+</script>
+</body>
+</html>

@@ -1,0 +1,31 @@
+#!/bin/sh
+# Rebascule vers le client WiFi MinicamUplink (voir minicam-net-init) quand la
+# carte est restée sur son propre hotspot, par exemple parce qu'elle a démarré
+# avant la Multicam. Lancé toutes les 2 min par minicam-wifi-uplink-watch.timer.
+# Ne fait rien si le profil n'existe pas, si un appareil utilise le hotspot
+# (voisin dans la plage DHCP .10-.100 : une IP fixe comme la E4 en .2 ne
+# compte pas) ou si le réseau visé n'est pas visible.
+UPLINK=MinicamUplink
+nmcli -t -f NAME connection show | grep -qx "$UPLINK" || exit 0
+
+active=$(nmcli -g GENERAL.CONNECTION device show wlan0 2>/dev/null)
+if [ -n "$active" ]; then
+    [ "$(nmcli -g 802-11-wireless.mode connection show "$active")" = ap ] || exit 0
+    clients=$(ip neigh show dev wlan0 | awk '
+        $NF != "FAILED" && $NF != "INCOMPLETE" {
+            split($1, a, "."); if (a[4] >= 10 && a[4] <= 100) n++ }
+        END { print n + 0 }')
+    [ "$clients" -eq 0 ] || exit 0
+fi
+
+ssid=$(nmcli -g 802-11-wireless.ssid connection show "$UPLINK")
+nmcli device wifi rescan ifname wlan0 2>/dev/null
+sleep 6
+nmcli -t -f SSID device wifi list ifname wlan0 | grep -qxF "$ssid" || exit 0
+
+logger -t minicam-wifi "réseau $ssid visible, passage en client ($UPLINK)"
+if ! nmcli -w 40 connection up "$UPLINK" >/dev/null 2>&1; then
+    logger -t minicam-wifi "échec de la connexion à $ssid, retour au hotspot"
+    [ -n "$active" ] && nmcli -w 30 connection up "$active" >/dev/null 2>&1
+fi
+exit 0

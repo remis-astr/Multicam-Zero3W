@@ -1,0 +1,16 @@
+/dts-v1/;
+/plugin/;
+
+/* Radxa Zero 3W (RK3566) : active le NPU RKNPU et son IOMMU.
+ * L'alimentation (rknpu-supply = vdd_gpu, partagée avec le GPU) est déjà
+ * décrite dans le DTB de base, seuls les deux status manquent. */
+/ {
+	fragment@0 {
+		target-path = "/npu@fde40000";
+		__overlay__ { status = "okay"; };
+	};
+	fragment@1 {
+		target-path = "/iommu@fde4b000";
+		__overlay__ { status = "okay"; };
+	};
+};

@@ -1,0 +1,26 @@
+#!/bin/sh
+# WiFi en mode client (ex. MinicamUplink : la Minicam rejoint le hotspot de la
+# Multicam, même sous-réseau 192.168.4.0/24) : le dnsmasq local ne doit plus
+# répondre aux DHCP reçus sur wlan0, il distribuerait des baux en concurrence
+# avec le serveur DHCP du point d'accès. En mode hotspot, la règle est retirée.
+# On regarde la connexion réellement active sur wlan0, pas celle de l'événement :
+# lors d'une bascule, le « down » de l'ancien profil peut arriver après le
+# « up » du nouveau.
+[ "$1" = wlan0 ] || exit 0
+case "$2" in up|down) ;; *) exit 0 ;; esac
+
+active=$(nmcli -g GENERAL.CONNECTION device show wlan0 2>/dev/null)
+mode=
+[ -n "$active" ] && mode=$(nmcli -g 802-11-wireless.mode connection show "$active" 2>/dev/null)
+
+nft delete table inet minicam_wlan_client 2>/dev/null
+[ -n "$active" ] && [ "$mode" != ap ] || exit 0
+nft -f - <<'NFT'
+table inet minicam_wlan_client {
+    chain input {
+        type filter hook input priority filter; policy accept;
+        iifname "wlan0" udp dport 67 drop
+    }
+}
+NFT
+logger -t minicam-wifi "client WiFi ($active) : DHCP local coupé sur wlan0"

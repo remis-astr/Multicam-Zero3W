@@ -1,0 +1,164 @@
+/dts-v1/;
+/plugin/;
+
+/*
+ * Radxa Zero 3W (RK3566) : module Innomaker CAM-MIPI327RAW (Sony IMX327)
+ * sur le connecteur caméra 22 broches, via une nappe 15 -> 22.
+ *
+ * Driver : imx327_rk (DKMS, adapté du driver Multicam du Pi).
+ * Chaîne RAW sans ISP, comme le VIN de l'A7S :
+ *   IMX327 -> csi2_dphy0 (2 voies) -> mipi_csi2 -> rkcif_mipi_lvds -> /dev/videoN
+ * I2C2 broches m1 (celles de la caméra Pi v2 de Radxa), adresse 0x1a.
+ * GPIO3_C6 (broche d'activation de la nappe) : alimentation du module,
+ * allumée en permanence comme dans l'overlay radxa-zero3-rpi-camera-v2.
+ * Horloge : oscillateur 74,25 MHz du module (déclarée, non générée).
+ * rkcif démarre après imx327_rk (nœud multicam-rkcif-gate), sinon il oublie
+ * le capteur, chargé trop tard depuis la carte SD.
+ * Liaison : 445,5 MHz = 891 Mbit/s par voie (1080p 60 i/s, comme sur le Pi) ;
+ * 297 MHz pour le 720p (le driver exige les deux fréquences).
+ */
+
+#include <dt-bindings/gpio/gpio.h>
+
+&{/} {
+	imx327_xclk: imx327-xclk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <74250000>;
+		clock-output-names = "imx327_xclk";
+	};
+
+	/* Retient rkcif jusqu'au chargement de imx327_rk (voir le driver). */
+	multicam_gate: multicam-rkcif-gate {
+		compatible = "multicam,rkcif-gate";
+	};
+
+	imx327_pwr: imx327-pwr {
+		compatible = "regulator-fixed";
+		regulator-name = "imx327_pwr";
+		regulator-always-on;
+		regulator-boot-on;
+		enable-active-high;
+		gpio = <&gpio3 22 GPIO_ACTIVE_HIGH>;	/* GPIO3_C6 */
+	};
+};
+
+&i2c2 {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c2m1_xfer>;
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	imx327: camera-imx327@1a {
+		compatible = "sony,imx327lqr";
+		reg = <0x1a>;
+		clocks = <&imx327_xclk>;
+		clock-names = "xclk";
+		clock-frequency = <74250000>;
+		vdda-supply = <&imx327_pwr>;
+		vddd-supply = <&imx327_pwr>;
+		vdddo-supply = <&imx327_pwr>;
+		rockchip,camera-module-index = <0>;
+		rockchip,camera-module-facing = "back";
+		rockchip,camera-module-name = "innomaker-imx327";
+		rockchip,camera-module-lens-name = "default";
+
+		port {
+			imx327_out: endpoint {
+				remote-endpoint = <&dphy0_in_imx327>;
+				data-lanes = <1 2>;
+				link-frequencies = /bits/ 64 <445500000 297000000>;	/* 1080p/540p/480p, 720p */
+			};
+		};
+	};
+};
+
+&csi2_dphy_hw {
+	status = "okay";
+};
+
+&csi2_dphy0 {
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			dphy0_in_imx327: endpoint@1 {
+				reg = <1>;
+				remote-endpoint = <&imx327_out>;
+				data-lanes = <1 2>;
+			};
+		};
+
+		port@1 {
+			reg = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			dphy0_out_imx327: endpoint@0 {
+				reg = <0>;
+				remote-endpoint = <&mipi_csi2_in_imx327>;
+			};
+		};
+	};
+};
+
+&mipi_csi2 {
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			mipi_csi2_in_imx327: endpoint@1 {
+				reg = <1>;
+				remote-endpoint = <&dphy0_out_imx327>;
+				data-lanes = <1 2>;
+			};
+		};
+
+		port@1 {
+			reg = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			mipi_csi2_out_imx327: endpoint@0 {
+				reg = <0>;
+				remote-endpoint = <&cif_mipi_in_imx327>;
+				data-lanes = <1 2>;
+			};
+		};
+	};
+};
+
+&rkcif_mipi_lvds {
+	status = "okay";
+	multicam-gate-supply = <&multicam_gate>;	/* lien fw_devlink seulement */
+
+	port {
+		cif_mipi_in_imx327: endpoint {
+			remote-endpoint = <&mipi_csi2_out_imx327>;
+			data-lanes = <1 2>;
+		};
+	};
+};
+
+&rkcif {
+	status = "okay";
+};
+
+&rkcif_mmu {
+	status = "okay";
+};
