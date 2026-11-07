@@ -5,7 +5,7 @@ set -e
 cd "$(dirname "$0")/.."
 DEBIAN_FRONTEND=noninteractive apt-get install -y -q \
     python3-numpy python3-opencv python3-fastapi python3-uvicorn \
-    python3-websockets python3-multipart libzstd1 ffmpeg python3-pil
+    python3-websockets python3-multipart libzstd1 ffmpeg python3-pil nftables
 mkdir -p /opt/minicam
 rm -rf /opt/minicam/src /opt/minicam/web
 rm -rf /opt/minicam/allsky
@@ -14,7 +14,7 @@ find /opt/minicam -name __pycache__ -prune -exec rm -rf {} +
 mkdir -p /etc/minicam
 [ -f /etc/minicam/config.toml ] || cp zero3w/config.toml /etc/minicam/config.toml
 install -d -o radxa -g radxa /var/lib/minicam /photos /timelapse
-install -m 755 zero3w/sbin/minicam-select-sensor zero3w/sbin/minicam-settime zero3w/sbin/minicam-led /usr/local/sbin/
+install -m 755 zero3w/sbin/minicam-select-sensor zero3w/sbin/minicam-settime zero3w/sbin/minicam-led zero3w/sbin/minicam-guide-relay /usr/local/sbin/
 install -m 440 zero3w/minicam.sudoers /etc/sudoers.d/minicam
 visudo -cf /etc/sudoers.d/minicam
 install -m 644 zero3w/minicam-api.service /etc/systemd/system/minicam-api.service

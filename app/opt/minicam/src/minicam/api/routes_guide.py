@@ -100,23 +100,11 @@ def _run(*args: str, stdin: str | None = None) -> subprocess.CompletedProcess:
 def apply_guide_relay(host: str) -> None:
     """(Re)pose ou retire le relais vers la caméra de guidage distante.
     Appelé au démarrage de l'API et à chaque changement de /guide/source."""
-    _run("sudo", "nft", "delete", "table", "ip", _RELAY_TABLE)
+    # Zero 3W : script restreint (sudoers), table minicam_guide_relay
+    r = _run("sudo", "-n", "/usr/local/sbin/minicam-guide-relay", host or "off",
+             str(GUIDE_RELAY_CAM_PORT))
     if not host:
         return
-    _run("sudo", "/usr/sbin/sysctl", "-qw", "net.ipv4.ip_forward=1")
-    r = _run("sudo", "nft", "-f", "-", stdin=f"""
-table ip {_RELAY_TABLE} {{
-    chain prerouting {{
-        type nat hook prerouting priority dstnat; policy accept;
-        tcp dport 8080 dnat to {host}:8080
-        tcp dport {GUIDE_RELAY_CAM_PORT} dnat to {host}:8000
-    }}
-    chain postrouting {{
-        type nat hook postrouting priority srcnat; policy accept;
-        ip daddr {host} tcp dport {{ 8000, 8080 }} masquerade
-    }}
-}}
-""")
     if r.returncode != 0:
         log.error("relais vers la caméra guide %s : %s", host, r.stderr.strip())
     else:

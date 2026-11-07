@@ -1,0 +1,83 @@
+# Multicam sur Radxa Zero 3W
+
+Portage de **Multicam** (caméra astro / allsky pilotée depuis une page web) du
+Raspberry Pi Zero 2 W vers la **Radxa Zero 3W** (Rockchip RK3566, 4× Cortex-A55,
+2 Go, NPU 1 TOPS). Base : la version Pi (`~/minicam_program`, commit 7b21f63),
+avec ce qui a été repris de Multicam A7S (`~/Multicam-A7S`).
+
+Système : Armbian 26.8.1 trixie minimal, noyau 6.1.115-vendor-rk35xx.
+Carte : `multicam-z3w`, 192.168.1.36 (Wi-Fi Livebox), SSH root/radxa.
+
+## Arborescence
+
+| Dossier | Contenu |
+|---|---|
+| `driver/imx327-rk/` | Pilote IMX327 (DKMS `imx327-rk`, version 0.5), dérivé du `imx290-crop` du Pi |
+| `overlay/` | Overlays : `zero3w-imx327` (caméra sur rkcif, sans ISP), `zero3w-npu` |
+| `app/` | Application (copie de la version Pi + changements Zero 3W) |
+| `app/zero3w/` | Installation propre à la Zero 3W : `install.sh`, service, sudoers, scripts restreints, réseau |
+| `tools/npu-bench/` | Mesure du NPU (librknnrt) |
+| `reference/` | Sources Rockchip et schéma de la carte (hors git) |
+
+Installation de l'application : copier `app/` sur la carte puis
+`sh zero3w/install.sh` en root (paquets Debian, `/opt/minicam`, service
+`minicam-api`, sudoers, liaison USB). Page : `http://<carte>:8000`.
+
+## Chaîne caméra
+
+`imx327 2-001a → csi2-dphy0 → mipi-csi2 → rkcif (stream_cif_mipi_id0, /dev/video0)`,
+sans ISP. La capture (`camera/v4l2cam.py`) choisit le format RAW12 sur le
+capteur, demande à rkcif des pixels sur 16 bits non empaquetés
+(`RKCIF_CMD_SET_CSI_MEMORY_MODE` = WORD_LOW_ALIGN) et remet le blanking au
+minimum du mode à chaque ouverture. Le rendu couleur (aperçu, JPEG/PNG) est
+logiciel (`camera/controller.py`).
+
+Particularités du pilote (`driver/imx327-rk`) :
+
+- `g_frame_interval` et `CROP_BOUNDS` = taille de sortie : exigés par rkcif ;
+- nœud `multicam,rkcif-gate` + `multicam-gate-supply` dans l'overlay : rkcif
+  (intégré au noyau) abandonne au `late_initcall` les capteurs pas encore
+  sondés, fw_devlink le retarde jusqu'au chargement du module ;
+- contrôle « Gain Register HCG » (0x00982907) : registre de gain + bit HCG
+  écrits dans la même image (REGHOLD) ; gain jusqu'à 36 dB.
+
+## Mesures (IMX327 Innomaker, 2 voies, 891 Mb/s)
+
+| | |
+|---|---|
+| Cadences | 1080p / 720p 60 i/s, 540p 112 i/s, 480p 125 i/s, aucune image perdue |
+| Gain | ×1 à ×160 ; HCG automatique dès ×3 (×2,535), sans saut de luminosité |
+| Pose | 0,1 ms à ~115 s (ligne allongée au-delà de 3,9 s), linéaire mesurée jusqu'à 15 s |
+| Changement de pose pendant une pose longue | flux redémarré : 10 s → 500 ms en 2,3 s au lieu de ~9 s |
+| Aperçu | rendu demi-résolution 45 ms CPU ; photo 1080p 146 ms |
+| Flux `/ws/raw` (Wi-Fi 5 GHz) | ROI 640×480 8 bits : 60 i/s en 1080p, 91 i/s en 480p ; 16 bits 54 i/s ; 1080p plein 16 bits 8 i/s (limite Wi-Fi, 34 Mo/s) |
+| SER sur la carte | 1080p 16 bits écrit à 47 Mo/s |
+| Timelapse allsky | vidéo H.264 logicielle : 1,8 s par image 1080p (119 images en 212 s) |
+
+## Repris de Multicam A7S
+
+Balance des blancs automatique, courbe asinh de nuit, champs R/B dans le bon
+ordre, borne de gain lue sur la caméra et pastille LCG/HCG, coupure des
+poses longues, enregistrement SER, timelapse allsky (vidéo MP4 par le moteur
+AllskyStudio, détection des traînées par règles, événements, mesure du gain
+automatique), téléchargement par morceaux dans la galerie. **Pas repris** :
+tout ce qui passe par le NPU de l'A733 (modèles `.nb` à reconvertir en
+`.rknn`), Halide, encodeur vidéo matériel, ClearHDR (IMX585).
+
+## Réseau
+
+- Wi-Fi client (Livebox) : netplan, `/etc/netplan/20-wifi-multicam.yaml`.
+- Liaison USB Ethernet : gadget RNDIS + ECM sur le port **OTG**
+  (`minicam-net-usb.service`), networkd : carte 192.168.7.3, hôte 192.168.7.1
+  par DHCP. Pas encore vue côté PC : le câble était sans doute sur le port USB 3.
+- Point d'accès `MULTICAM` : **préparé, pas activé** (`app/zero3w/net/`).
+  La puce AIC8800 accepte un client et un AP en même temps : `ap0` à côté de
+  `wlan0`. Attention au canal : la Livebox est en canal 100 (DFS), l'AP doit
+  alors rester hors DFS. Premier essai à faire avec un accès de secours.
+
+## Pièges
+
+- `systemctl reboot` reste parfois bloqué (2 fois sur ~5) : couper et remettre l'alimentation.
+- Ne jamais délier/relier rkcif, mipi-csi2 ou csi2-dphy à chaud : BUG noyau (`media_gobj_create`).
+- Nappe caméra : vérifier l'alignement au pas de 0,5 mm (un décalage d'une
+  broche donne SDA/SCL à 0 ou collées au 3,3 V).
