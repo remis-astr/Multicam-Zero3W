@@ -19,6 +19,7 @@ from minicam.api.routes_guide import apply_guide_relay, guide_source_host, route
 from minicam.api.routes_photos import router as photos_router
 from minicam.api.routes_preview import router as preview_router, start_capture_loop
 from minicam.api.routes_raw_stream import router as raw_router
+from minicam.api.routes_ser import router as ser_router
 from minicam.api.routes_static import router as static_router
 from minicam.api.routes_timelapse import router as timelapse_router
 from minicam.api.routes_wifi import router as wifi_router
@@ -161,5 +162,6 @@ def create_app() -> FastAPI:
     app.include_router(raw_router)
     app.include_router(timelapse_router)
     app.include_router(wifi_router)
+    app.include_router(ser_router)
     app.mount("/static", StaticFiles(directory="/opt/minicam/web"), name="static")
     return app

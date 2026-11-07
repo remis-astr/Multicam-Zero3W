@@ -120,6 +120,28 @@ try { if (localStorage.getItem('minicam.theme') === 'night') document.documentEl
     </details>
 
     <details class="section" open>
+      <summary>Enregistrement SER <span class="hint">sur la carte</span></summary>
+      <div class="section-body">
+        <div class="field">
+          <label for="ser-bits" title="Le SER n'a pas de 12 bits empaqueté : en 16 bits, les 12 bits du capteur sont alignés en haut (même taille qu'un 16 bits). Le 8 bits garde l'octet de poids fort et divise le débit par deux.">Profondeur</label>
+          <select id="ser-bits">
+            <option value="16" selected>16 bits (12 utiles)</option>
+            <option value="8">8 bits (débit ÷2)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="ser-seconds">Durée max <span class="hint">s, 0 = sans limite</span></label>
+          <input type="number" id="ser-seconds" min="0" step="10" value="60">
+        </div>
+        <div class="field wide">
+          <button id="ser-rec" class="btn-primary" title="Toutes les images de la caméra, au mode et au ROI de la section Caméra, enregistrées dans /photos (galerie). Indépendant de l'empilement.">● Enregistrer</button>
+        </div>
+        <div id="ser-status" class="note hidden" style="white-space:pre-line"></div>
+        <div id="ser-info" class="note" style="white-space:pre-line"></div>
+      </div>
+    </details>
+
+    <details class="section" open>
       <summary>Source</summary>
       <div class="section-body">
         <div class="field wide">
@@ -811,6 +833,85 @@ elRoi.addEventListener('change', () => {
 // estimation mémoire du pool : dépend du ROI, de la profondeur et du format
 for (const el of [elRoi, elBitDepth, elFormat]) el.addEventListener('change', updateSelectionUi);
 updateSelectionUi();
+
+// Enregistrement SER sur la carte (routes_ser.py) : mode et ROI de la
+// section Caméra, toutes les images produites, tampon RAM vidé vers la SD.
+const elSerBits = document.getElementById('ser-bits');
+const elSerSeconds = document.getElementById('ser-seconds');
+const elSerRec = document.getElementById('ser-rec');
+const elSerStatus = document.getElementById('ser-status');
+const elSerInfo = document.getElementById('ser-info');
+let serState = 'idle';
+let serTicks = 0;
+
+function serParams() {
+    const roi = parseRoi(elRoi.value);
+    return { bits: parseInt(elSerBits.value), roi_w: roi?.[0] ?? 0, roi_h: roi?.[1] ?? 0 };
+}
+const fmtDur = (s) => s >= 90 ? `${Math.round(s / 60)} min` : `${Math.round(s)} s`;
+
+async function serEstimate() {
+    const p = serParams();
+    try {
+        const e = await (await fetch(`/ser/estimate?bits=${p.bits}&roi_w=${p.roi_w}&roi_h=${p.roi_h}`)).json();
+        const mo = (e.width * e.height * (e.bits === 8 ? 1 : 2) / 1e6).toFixed(1);
+        if (!e.fps) { elSerInfo.textContent = `${e.width}×${e.height}, ${mo} Mo/image — cadence inconnue (caméra arrêtée ?)`; return; }
+        elSerInfo.textContent =
+            `${e.width}×${e.height}, ${mo} Mo/image, ${e.fps} i/s = ${e.in_mbps} Mo/s (SD ≈ ${e.sd_mbps} Mo/s)\n`
+            + (e.burst_s === null ? 'Toutes les images, en continu'
+               : `Toutes les images pendant ≈ ${fmtDur(e.burst_s)} (tampon RAM : ${e.buffer_frames} images), puis ≈ ${e.sustained_fps} i/s`)
+            + `\nPlace sur la SD : ${e.disk_frames} images`;
+    } catch { elSerInfo.textContent = ''; }
+}
+
+async function serStatus() {
+    let st;
+    try { st = await (await fetch('/ser/status')).json(); } catch { return; }
+    serState = st.state;
+    const rec = st.state === 'recording';
+    elSerRec.textContent = rec ? '■ Arrêter' : st.state === 'flushing' ? 'Écriture sur la SD…' : '● Enregistrer';
+    elSerRec.disabled = st.state === 'flushing';
+    elSerRec.classList.toggle('btn-danger', rec);
+    elSerRec.classList.toggle('btn-primary', !rec);
+    if (st.state === 'idle') { elSerStatus.classList.add('hidden'); return; }
+    elSerStatus.classList.remove('hidden');
+    const end = st.state === 'done' ? `\nTerminé : ${st.stop_reason}`
+              : st.state === 'error' ? `\nErreur : ${st.error}` : '';
+    elSerStatus.textContent =
+        `${st.filename}\n${st.captured} images (${st.fps ?? '—'} i/s), perdues : ${st.dropped}, ${st.elapsed_s} s\n`
+        + `Tampon : ${st.buffer_used} / ${st.buffer_frames}  |  écrites : ${st.written} (${st.size_mb} Mo, SD ${st.write_mbps ?? '—'} Mo/s)`
+        + end;
+}
+
+elSerRec.addEventListener('click', async () => {
+    try {
+        if (serState === 'recording') {
+            await fetch('/ser/stop', { method: 'POST' });
+        } else {
+            const r = await fetch('/ser/start', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ...serParams(), max_seconds: parseFloat(elSerSeconds.value) || 0 }),
+            });
+            if (!r.ok) {
+                const e = await r.json().catch(() => ({}));
+                elSerStatus.classList.remove('hidden');
+                elSerStatus.textContent = `Enregistrement impossible : ${e.error ?? r.status}`;
+                return;
+            }
+        }
+    } finally { serStatus(); }
+});
+for (const el of [elMode, elRoi, elSerBits]) el.addEventListener('change', () => setTimeout(serEstimate, 300));
+// État chaque seconde pendant un enregistrement ; sinon estimation toutes les
+// 3 s (la cadence suit la pose), page visible seulement.
+setInterval(() => {
+    if (document.hidden) return;
+    serTicks++;
+    if (serState === 'recording' || serState === 'flushing') serStatus();
+    else if (serTicks % 3 === 0) { serEstimate(); if (serTicks % 15 === 0) serStatus(); }
+}, 1000);
+serStatus();
+serEstimate();
 
 // Niveau de la planète et saturation (50 dernières images analysées)
 function updateExposure() {

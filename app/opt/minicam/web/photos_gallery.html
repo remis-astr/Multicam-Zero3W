@@ -111,6 +111,7 @@ async function _loadPhotosGallery() {
             ${_fmtDateFromEpoch(p.mtime)}
           </div>
         </div>
+        <button class="gallery-dl" data-filename="${p.filename}" title="Télécharger">&#8615;</button>
         <button class="gallery-del" data-filename="${p.filename}" title="Supprimer">&#10005;</button>
       `;
       elPhotosList.appendChild(card);
@@ -123,6 +124,14 @@ async function _loadPhotosGallery() {
         if (!confirm(`Supprimer ${fn} ?`)) return;
         const r = await fetch(`/photos/${fn}`, { method: 'DELETE' });
         if (r.ok) _loadPhotosGallery();
+      });
+    });
+
+    // Téléchargement (Content-Disposition: attachment, la page reste affichée)
+    elPhotosList.querySelectorAll('.gallery-dl').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        location.href = `/photos/download/${encodeURIComponent(btn.dataset.filename)}`;
       });
     });
 

@@ -1,18 +1,49 @@
 from __future__ import annotations
 
 import shutil
+import struct
 from pathlib import Path
 
 import cv2
+import numpy as np
 from fastapi import APIRouter
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 
-from minicam.api.routes_capture import PHOTOS_DIR
+from minicam.api.routes_capture import PHOTOS_DIR, cv2_bayer_code
 from minicam.api.routes_timelapse import _fits_to_jpeg
 
 router = APIRouter()
 
-_EXTENSIONS = (".png", ".fits")
+_EXTENSIONS = (".png", ".fits", ".ser")
+_MEDIA_TYPES = {".png": "image/png", ".fits": "application/fits", ".ser": "application/octet-stream"}
+_SER_BAYER = {8: "RGGB", 9: "GRBG", 10: "GBRG", 11: "BGGR"}
+
+
+def _ser_to_jpeg(path: Path) -> bytes:
+    """Première image d'un SER (enregistré par routes_ser.py) : dématriçage,
+    balance gray world, puis étirement entre les percentiles 0,5 et 99,9
+    (une image planétaire est surtout du fond noir)."""
+    with open(path, "rb") as f:
+        header = f.read(178)
+        color, _, w, h, depth = struct.unpack_from("<5i", header, 18)
+        dtype = "<u2" if depth > 8 else "u1"
+        img = np.fromfile(f, dtype=dtype, count=w * h).reshape(h, w)
+    if color in _SER_BAYER:
+        img = cv2.cvtColor(img, cv2_bayer_code(_SER_BAYER[color])).astype(np.float32)  # RGB
+        means = img[::4, ::4].reshape(-1, 3).mean(axis=0)
+        if means.min() > 0:
+            img *= means[1] / means
+        img = img[:, :, ::-1]   # BGR pour imencode
+    else:
+        img = img.astype(np.float32)
+    lo, hi = np.percentile(img[::4, ::4], (0.5, 99.9))
+    img8 = np.clip((img - lo) * (255 / max(hi - lo, 1)), 0, 255).astype(np.uint8)
+    if w > 1280:
+        img8 = cv2.resize(img8, (1280, int(h * 1280 / w)), interpolation=cv2.INTER_AREA)
+    ok, buf = cv2.imencode(".jpg", img8, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    if not ok:
+        raise ValueError("JPEG")
+    return buf.tobytes()
 
 
 def _safe_path(filename: str) -> Path | None:
@@ -57,6 +88,8 @@ async def photo_thumb(filename: str) -> Response:
     try:
         if path.suffix == ".fits":
             jpeg = _fits_to_jpeg(path)
+        elif path.suffix == ".ser":
+            jpeg = _ser_to_jpeg(path)
         else:
             img = cv2.imread(str(path))
             h, w = img.shape[:2]
@@ -78,8 +111,8 @@ async def photo_file(filename: str) -> Response:
     path = _safe_path(filename)
     if path is None or not path.is_file():
         return Response(status_code=404)
-    if path.suffix == ".fits":
-        jpeg = _fits_to_jpeg(path)
+    if path.suffix in (".fits", ".ser"):
+        jpeg = _fits_to_jpeg(path) if path.suffix == ".fits" else _ser_to_jpeg(path)
         return Response(content=jpeg, media_type="image/jpeg")
     return Response(content=path.read_bytes(), media_type="image/png")
 
@@ -89,12 +122,8 @@ async def photo_download(filename: str) -> Response:
     path = _safe_path(filename)
     if path is None or not path.is_file():
         return Response(status_code=404)
-    media_type = "application/fits" if path.suffix == ".fits" else "image/png"
-    return Response(
-        content=path.read_bytes(),
-        media_type=media_type,
-        headers={"Content-Disposition": f'attachment; filename="{path.name}"'},
-    )
+    # FileResponse : envoi par morceaux (un SER fait plusieurs Go)
+    return FileResponse(path, media_type=_MEDIA_TYPES[path.suffix], filename=path.name)
 
 
 @router.delete("/photos/{filename}")
