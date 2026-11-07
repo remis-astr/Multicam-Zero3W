@@ -129,6 +129,8 @@ class CameraController:
         self._line_us = 2200 / _PIXEL_RATE * 1e6
         self._vblank_range = (0, 0)
         self._vblank = 0
+        self._hblank_range = (0, 0)
+        self._hblank = 0
         # Dernière image reçue + attente des suivantes (capture_*)
         self._cond = threading.Condition()
         self._frame: Frame | None = None
@@ -241,8 +243,9 @@ class CameraController:
         cam.start({V4L2_CID_HFLIP: self.orientation & 1,
                    V4L2_CID_VFLIP: (self.orientation >> 1) & 1})
         try:
-            hblank = cam.get_ctrl(V4L2_CID_HBLANK)
-            self._line_us = (mode.size[0] + hblank) / _PIXEL_RATE * 1e6
+            self._hblank_range = cam.ctrl_range(V4L2_CID_HBLANK)
+            self._hblank = cam.get_ctrl(V4L2_CID_HBLANK)
+            self._line_us = (mode.size[0] + self._hblank) / _PIXEL_RATE * 1e6
             self._vblank_range = cam.ctrl_range(V4L2_CID_VBLANK)
             self._vblank = cam.get_ctrl(V4L2_CID_VBLANK)
             self._gain_code_max = cam.ctrl_range(V4L2_CID_ANALOGUE_GAIN)[1]
@@ -338,9 +341,19 @@ class CameraController:
         cam = self._cam
         if cam is None:
             return
-        height = self.current_mode.size[1]
-        lines = max(1, round(exposure_us / self._line_us))
+        width, height = self.current_mode.size
         vmin, vmax = self._vblank_range
+        # Pose longue : au-delà de VMAX maximal (262143 lignes, 3,9 s en
+        # 1080p), la ligne s'allonge (HMAX jusqu'à 65535, écrit pendant le
+        # flux) : jusqu'à ~115 s. Ligne minimale du mode sinon.
+        hmin, hmax = self._hblank_range
+        need = exposure_us * 1e-6 * _PIXEL_RATE / (vmax + height - _EXPOSURE_MARGIN)
+        hblank = max(hmin, min(hmax, math.ceil(need) - width))
+        if hblank != self._hblank:
+            cam.set_ctrl(V4L2_CID_HBLANK, hblank)
+            self._hblank = hblank
+            self._line_us = (width + hblank) / _PIXEL_RATE * 1e6
+        lines = max(1, round(exposure_us / self._line_us))
         vblank = max(vmin, min(vmax, lines + _EXPOSURE_MARGIN - height))
         lines = min(lines, vblank + height - _EXPOSURE_MARGIN)
         hcg = self._has_gain_cg and gain >= _HCG_FROM
