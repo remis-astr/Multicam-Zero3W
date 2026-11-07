@@ -5,12 +5,21 @@ set -e
 cd "$(dirname "$0")/.."
 DEBIAN_FRONTEND=noninteractive apt-get install -y -q \
     python3-numpy python3-opencv python3-fastapi python3-uvicorn \
-    python3-websockets python3-multipart libzstd1 ffmpeg python3-pil nftables
+    python3-websockets python3-multipart libzstd1 ffmpeg python3-pil nftables \
+    libhalide19-dev g++
 mkdir -p /opt/minicam
 rm -rf /opt/minicam/src /opt/minicam/web
 rm -rf /opt/minicam/allsky
 cp -r opt/minicam/src opt/minicam/web opt/minicam/allsky /opt/minicam/
 find /opt/minicam -name __pycache__ -prune -exec rm -rf {} +
+# Rendus Halide (aperçu, vidéo de nuit, traînées) : compilés sur la carte
+# (~2 min), refaits seulement quand les sources changent
+mkdir -p /opt/minicam/native
+cp opt/minicam/native/*.cpp opt/minicam/native/build.sh /opt/minicam/native/
+sum=$(cat /opt/minicam/native/*.cpp /opt/minicam/native/build.sh | sha256sum | cut -d' ' -f1)
+if [ "$(cat /opt/minicam/native/.built 2>/dev/null)" != "$sum" ] || [ ! -f /opt/minicam/native/librender.so ]; then
+    (cd /opt/minicam/native && sh build.sh) && echo "$sum" > /opt/minicam/native/.built
+fi
 mkdir -p /etc/minicam
 [ -f /etc/minicam/config.toml ] || cp zero3w/config.toml /etc/minicam/config.toml
 install -d -o radxa -g radxa /var/lib/minicam /photos /timelapse

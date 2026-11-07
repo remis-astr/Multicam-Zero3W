@@ -19,11 +19,13 @@ sans ses ajouts propres à l'A7S (HDR, Halide, NPU).
 """
 from __future__ import annotations
 
+import ctypes
 import logging
 import math
 import threading
 import time
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import cv2
@@ -96,6 +98,30 @@ _SETTLE_FRAMES = 2
 # de la pose en cours + 2 poses nouvelles. On redémarre si ce reste dépasse
 # _RESTART_S + une pose nouvelle.
 _RESTART_S = 1.0
+
+# Rendu demi-résolution de l'aperçu en Halide (native/, compilé sur la carte
+# par native/build.sh) : ~10x plus rapide que la version numpy, qui reste le
+# repli si la bibliothèque manque.
+_DEVELOP_LIB = Path(__file__).resolve().parents[3] / "native" / "libdevelop.so"
+_u16p = ctypes.POINTER(ctypes.c_uint16)
+_u8p = ctypes.POINTER(ctypes.c_uint8)
+
+
+def _load_develop() -> Any:
+    try:
+        lib = ctypes.CDLL(str(_DEVELOP_LIB))
+    except OSError:
+        log.warning("%s absente : aperçu rendu en numpy (plus lent)", _DEVELOP_LIB)
+        return None
+    fn = lib.develop_half_run
+    fn.argtypes = [_u16p, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                   _u8p, _u8p, _u8p, ctypes.c_int, ctypes.c_int, _u8p]
+    fn.restype = ctypes.c_int
+    return fn
+
+
+_develop_half_run: Any = None
+_develop_loaded = False
 
 # OpenCV nomme ses codes Bayer d'après la 2e ligne du motif (voir
 # routes_capture._CV2_BAYER_CODE) ; ici en sortie BGR.
@@ -878,11 +904,26 @@ class CameraController:
             self._auto_wb(raw)
         if self.tone_curve == "asinh":
             self._measure_sky(raw)
+        global _develop_half_run, _develop_loaded
         lut_r, lut_g, lut_b = self._lut_set()
-        planes: dict[str, list[np.ndarray]] = {"R": [], "G": [], "B": []}
-        pattern = self.bayer_pattern
         h, w = raw.shape
         raw = raw[:h & ~1, :w & ~1]
+        if not _develop_loaded:
+            _develop_half_run, _develop_loaded = _load_develop(), True
+        if _develop_half_run is not None and lut_r.size == 4096 and raw.strides[1] == 2:
+            pattern = self.bayer_pattern
+            ri = pattern.index("R")
+            h, w = raw.shape
+            out = np.empty((h // 2, w // 2, 3), dtype=np.uint8)
+            err = _develop_half_run(
+                raw.ctypes.data_as(_u16p), w, h, raw.strides[0] // 2,
+                lut_r.ctypes.data_as(_u8p), lut_g.ctypes.data_as(_u8p), lut_b.ctypes.data_as(_u8p),
+                ri % 2, ri // 2, out.ctypes.data_as(_u8p))
+            if err == 0:
+                return self._finish(out)
+            log.warning("develop_half_run : erreur Halide %d, repli numpy", err)
+        planes: dict[str, list[np.ndarray]] = {"R": [], "G": [], "B": []}
+        pattern = self.bayer_pattern
         for dy in (0, 1):
             for dx in (0, 1):
                 planes[pattern[dy * 2 + dx]].append(raw[dy::2, dx::2])

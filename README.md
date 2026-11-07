@@ -49,10 +49,10 @@ Particularités du pilote (`driver/imx327-rk`) :
 | Gain | ×1 à ×160 ; HCG automatique dès ×3 (×2,535), sans saut de luminosité |
 | Pose | 0,1 ms à ~115 s (ligne allongée au-delà de 3,9 s), linéaire mesurée jusqu'à 15 s |
 | Changement de pose pendant une pose longue | flux redémarré : 10 s → 500 ms en 2,3 s au lieu de ~9 s |
-| Aperçu | rendu demi-résolution 45 ms CPU ; photo 1080p 146 ms |
+| Aperçu | rendu demi-résolution Halide 26 ms CPU (numpy : 45 ms) ; photo 1080p 93 ms |
 | Flux `/ws/raw` (Wi-Fi 5 GHz) | ROI 640×480 8 bits : 60 i/s en 1080p, 91 i/s en 480p ; 16 bits 54 i/s ; 1080p plein 16 bits 8 i/s (limite Wi-Fi, 34 Mo/s) |
 | SER sur la carte | 1080p 16 bits écrit à 47 Mo/s |
-| Timelapse allsky | vidéo H.264 logicielle : 1,8 s par image 1080p (119 images en 212 s) |
+| Timelapse allsky | vidéo H.264 logicielle (x264 medium) : 1,1 s par image 1080p avec le rendu Halide (119 images en 129 s ; 212 s sans Halide) |
 
 ## Repris de Multicam A7S
 
@@ -60,9 +60,10 @@ Balance des blancs automatique, courbe asinh de nuit, champs R/B dans le bon
 ordre, borne de gain lue sur la caméra et pastille LCG/HCG, coupure des
 poses longues, enregistrement SER, timelapse allsky (vidéo MP4 par le moteur
 AllskyStudio, détection des traînées par règles, événements, mesure du gain
-automatique), téléchargement par morceaux dans la galerie. **Pas repris** :
-tout ce qui passe par le NPU de l'A733 (modèles `.nb` à reconvertir en
-`.rknn`), Halide, encodeur vidéo matériel, ClearHDR (IMX585).
+automatique), téléchargement par morceaux dans la galerie. Rendus Halide (`app/opt/minicam/native`, compilés sur la carte
+par `install.sh`, ~2 min). **Pas repris** : tout ce qui passe par le NPU
+de l'A733 (modèles `.nb` à reconvertir en `.rknn`), encodeur vidéo
+matériel, ClearHDR (IMX585).
 
 ## Réseau
 
