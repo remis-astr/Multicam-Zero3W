@@ -52,8 +52,18 @@ log = logging.getLogger(__name__)
 _PIXEL_RATE = 148.5e6
 # SHS >= 1 : la pose la plus longue d'une image est VMAX - 2 lignes
 _EXPOSURE_MARGIN = 2
-# Pas du gain analogique de la famille IMX290 : 0,3 dB
+# Pas du gain de la famille IMX290 : 0,3 dB
 _GAIN_STEP_DB = 0.3
+# Gain de conversion (FDG_SEL) : "Gain Register HCG" du driver imx327-rk
+# (registre de gain + bit 8 HCG, écrits dans la même image). HCG / LCG à
+# registre égal : x2,535 mesuré sur le module Innomaker (Multicam A7S,
+# 26/10/2026), bruit de lecture ~26 % plus bas à gain égal. Bascule en HCG à
+# partir de x3 de gain effectif, gain du registre divisé d'autant : pas de
+# saut de luminosité.
+V4L2_CID_IMX290_GAIN_CG = 0x00982907
+_GAIN_CG_HCG = 0x100
+_HCG_FACTOR = 2.535
+_HCG_FROM = 3.0
 
 # Images à attendre après un changement de pose/gain avant qu'une capture
 # reflète les nouveaux réglages (le capteur les prend à la frontière d'image
@@ -85,7 +95,10 @@ class CameraController:
         # l'ouverture), sous profile.gain_max qui comptait le gain numérique
         # de l'ISP du Pi.
         self._gain_code_max: int | None = None
-        self.gain: float = min(state.get("gain", cfg["camera"]["default_gain"]), self.profile.gain_max)
+        self._has_gain_cg = False
+        self.hcg_active = False
+        # borné à l'ouverture (gain_max dépend du driver chargé)
+        self.gain: float = max(1.0, float(state.get("gain", cfg["camera"]["default_gain"])))
         self.exposure_us: int = int(state.get("exposure_us", cfg["camera"]["default_exposure_ms"] * 1000))
         self.raw_mode: str = state.get("raw_mode", self.profile.raw_modes[0].name)
         if self.raw_mode not in {m.name for m in self.profile.raw_modes}:
@@ -176,9 +189,12 @@ class CameraController:
 
     @property
     def gain_max(self) -> float:
+        """Gain effectif maximal (équivalent LCG) : borne du registre de gain
+        du driver, x2,535 en HCG. Avant la première ouverture : celui du profil."""
         if self._gain_code_max is None:
             return self.profile.gain_max
-        return min(self.profile.gain_max, 10 ** (self._gain_code_max * _GAIN_STEP_DB / 20))
+        g = 10 ** (self._gain_code_max * _GAIN_STEP_DB / 20)
+        return g * _HCG_FACTOR if self._has_gain_cg else g
 
     @property
     def bayer_pattern(self) -> str:
@@ -230,8 +246,15 @@ class CameraController:
             self._vblank_range = cam.ctrl_range(V4L2_CID_VBLANK)
             self._vblank = cam.get_ctrl(V4L2_CID_VBLANK)
             self._gain_code_max = cam.ctrl_range(V4L2_CID_ANALOGUE_GAIN)[1]
+            try:
+                cam.ctrl_range(V4L2_CID_IMX290_GAIN_CG)
+                self._has_gain_cg = True
+            except OSError:
+                self._has_gain_cg = False
+                log.warning("Driver sans contrôle LCG/HCG : gain LCG seul")
             self._cam = cam
-            self._write_controls(self.exposure_us, min(self.gain, self.gain_max))
+            self.gain = min(self.gain, self.gain_max)
+            self._write_controls(self.exposure_us, self.gain)
         except Exception:
             cam.stop()
             self._cam = None
@@ -320,7 +343,9 @@ class CameraController:
         vmin, vmax = self._vblank_range
         vblank = max(vmin, min(vmax, lines + _EXPOSURE_MARGIN - height))
         lines = min(lines, vblank + height - _EXPOSURE_MARGIN)
-        code = round(20 * math.log10(max(1.0, gain)) / _GAIN_STEP_DB)
+        hcg = self._has_gain_cg and gain >= _HCG_FROM
+        reg_gain = gain / _HCG_FACTOR if hcg else gain
+        code = round(20 * math.log10(max(1.0, reg_gain)) / _GAIN_STEP_DB)
         code = max(0, min(self._gain_code_max or 0, code))
         # allonger l'image avant la pose (sa borne suit VBLANK), la raccourcir après
         order = ((V4L2_CID_VBLANK, vblank), (V4L2_CID_EXPOSURE, lines))
@@ -329,9 +354,13 @@ class CameraController:
         for cid, value in order:
             cam.set_ctrl(cid, value)
         self._vblank = vblank
-        cam.set_ctrl(V4L2_CID_ANALOGUE_GAIN, code)
+        if self._has_gain_cg:
+            cam.set_ctrl(V4L2_CID_IMX290_GAIN_CG, code | (_GAIN_CG_HCG if hcg else 0))
+        else:
+            cam.set_ctrl(V4L2_CID_ANALOGUE_GAIN, code)
+        self.hcg_active = hcg
         real_exp = int(lines * self._line_us)
-        real_gain = 10 ** (code * _GAIN_STEP_DB / 20)
+        real_gain = 10 ** (code * _GAIN_STEP_DB / 20) * (_HCG_FACTOR if hcg else 1.0)
         with self._cond:
             last = self._frame.sequence if self._frame else self._seq_base - 1
             self._prev_exp_us, self._prev_gain = self._sensor_exp_us, self._sensor_gain
@@ -673,7 +702,7 @@ class CameraController:
         return {
             "sensor": self.sensor,
             "gain": self.gain,
-            "gain_max": self.gain_max,
+            "gain_max": round(self.gain_max, 1),
             "exposure_us": self.exposure_us,
             "exposure_ms": self.exposure_us / 1000,
             "raw_mode": self.raw_mode,
@@ -693,6 +722,7 @@ class CameraController:
             "brightness": self.brightness,
             "noise_reduction": self.noise_reduction,
             "open": self._cam is not None,
+            "hcg": self.hcg_active,
         }
 
     def _persist(self) -> None:

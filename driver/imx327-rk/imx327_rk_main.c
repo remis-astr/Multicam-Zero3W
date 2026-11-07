@@ -213,6 +213,15 @@
 #define V4L2_CID_IMX290_BASE				(V4L2_CID_USER_BASE + 0x2000)
 #define V4L2_CID_IMX290_CROP_Y				(V4L2_CID_IMX290_BASE + 11)
 #define V4L2_CID_IMX290_ROI_HEIGHT			(V4L2_CID_IMX290_BASE + 13)
+/*
+ * Multicam Zero 3W: gain register (bits 0-7) and conversion gain (bit 8 =
+ * HCG, FDG_SEL) in one control, written in the same frame (REGHOLD), so the
+ * application can switch LCG/HCG without a brightness jump.
+ */
+#define V4L2_CID_IMX290_GAIN_CG				(V4L2_CID_IMX290_BASE + 7)
+#define IMX290_GAIN_CG_HCG				BIT(8)
+/* 36 dB: 30 dB analog + 6 dB of the sensor's digital gain */
+#define IMX290_GAIN_REG_MAX				120
 #define IMX290_ROWS					1080
 #define IMX290_WINWV_MARGIN				13
 #define IMX290_VBLANK_BAND				60
@@ -314,6 +323,8 @@ struct imx290 {
 	struct v4l2_ctrl_handler ctrls;
 	struct v4l2_ctrl *link_freq;
 	struct v4l2_ctrl *hblank;
+	struct v4l2_ctrl *gain;
+	bool hcg;
 	struct v4l2_ctrl *vblank;
 	struct v4l2_ctrl *exposure;
 	struct v4l2_ctrl *crop_y;
@@ -870,7 +881,7 @@ static int imx290_set_data_lanes(struct imx290 *imx290)
 	cci_write(imx290->regmap, IMX290_CSI_LANE_MODE, imx290->nlanes - 1,
 		  &ret);
 	cci_write(imx290->regmap, IMX290_FR_FDG_SEL, IMX290_FRSEL_60FPS |
-		  (hcg_mode ? IMX290_FDG_HCG : IMX290_FDG_LCG), &ret);
+		  ((hcg_mode || imx290->hcg) ? IMX290_FDG_HCG : IMX290_FDG_LCG), &ret);
 
 	return ret;
 }
@@ -1037,6 +1048,14 @@ static int imx290_set_ctrl(struct v4l2_ctrl *ctrl)
 		return 0;
 	}
 
+	/* Conversion gain remembered for the next stream start */
+	if (ctrl->id == V4L2_CID_IMX290_GAIN_CG) {
+		imx290->hcg = !!(ctrl->val & IMX290_GAIN_CG_HCG);
+		/* keep "Analogue Gain" in step (re-applied at stream start) */
+		imx290->gain->val = imx290->gain->cur.val =
+			min_t(int, ctrl->val & 0xff, IMX290_GAIN_REG_MAX);
+	}
+
 	/* V4L2 controls values will be applied only when power is already up */
 	if (!pm_runtime_get_if_in_use(imx290->dev))
 		return 0;
@@ -1047,6 +1066,14 @@ static int imx290_set_ctrl(struct v4l2_ctrl *ctrl)
 	switch (ctrl->id) {
 	case V4L2_CID_ANALOGUE_GAIN:
 		ret = cci_write(imx290->regmap, IMX290_GAIN, ctrl->val, NULL);
+		break;
+
+	case V4L2_CID_IMX290_GAIN_CG:
+		cci_write(imx290->regmap, IMX290_REGHOLD, 1, &ret);
+		cci_write(imx290->regmap, IMX290_FR_FDG_SEL, IMX290_FRSEL_60FPS |
+			  (imx290->hcg ? IMX290_FDG_HCG : IMX290_FDG_LCG), &ret);
+		cci_write(imx290->regmap, IMX290_GAIN, imx290->gain->val, &ret);
+		cci_write(imx290->regmap, IMX290_REGHOLD, 0, &ret);
 		break;
 
 	case V4L2_CID_VBLANK:
@@ -1159,6 +1186,11 @@ static const struct v4l2_ctrl_config imx290_crop_cfgs[] = {
 		.name = "ROI Height", .type = V4L2_CTRL_TYPE_INTEGER,
 		.min = IMX290_ROI_MIN_H, .max = IMX290_ROWS,
 		.step = IMX290_ROI_STEP_H, .def = IMX290_ROI_DEF_H,
+	}, {
+		.ops = &imx290_ctrl_ops, .id = V4L2_CID_IMX290_GAIN_CG,
+		.name = "Gain Register HCG", .type = V4L2_CTRL_TYPE_INTEGER,
+		.min = 0, .max = IMX290_GAIN_CG_HCG | IMX290_GAIN_REG_MAX,
+		.step = 1, .def = 0,
 	},
 };
 
@@ -1181,9 +1213,10 @@ static int imx290_ctrl_init(struct imx290 *imx290)
 	 * analog gain only, support for digital gain can be added separately
 	 * if needed.
 	 */
-	v4l2_ctrl_new_std(&imx290->ctrls, &imx290_ctrl_ops,
-			  V4L2_CID_ANALOGUE_GAIN, 0,
-			  imx290->model->max_analog_gain, 1, 0);
+	/* Multicam: up to 36 dB (sensor digital gain above 30 dB) */
+	imx290->gain = v4l2_ctrl_new_std(&imx290->ctrls, &imx290_ctrl_ops,
+					 V4L2_CID_ANALOGUE_GAIN, 0,
+					 IMX290_GAIN_REG_MAX, 1, 0);
 
 	/*
 	 * Correct range will be determined through imx290_ctrl_update setting
@@ -1232,6 +1265,7 @@ static int imx290_ctrl_init(struct imx290 *imx290)
 
 	imx290->crop_y = v4l2_ctrl_new_custom(&imx290->ctrls, &imx290_crop_cfgs[0], NULL);
 	imx290->roi_h = v4l2_ctrl_new_custom(&imx290->ctrls, &imx290_crop_cfgs[1], NULL);
+	v4l2_ctrl_new_custom(&imx290->ctrls, &imx290_crop_cfgs[2], NULL);
 
 	v4l2_ctrl_new_fwnode_properties(&imx290->ctrls, &imx290_ctrl_ops,
 					&props);
