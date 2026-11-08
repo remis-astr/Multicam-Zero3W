@@ -1,9 +1,16 @@
 #!/bin/sh
-# LED de la carte (board-led) allumée ou éteinte. Appelé par sudo depuis le service.
+# LED verte de la carte (board-led) allumée ou éteinte. Appelé par sudo depuis
+# le service. L'état est gardé dans /var/lib/minicam/led et remis au démarrage
+# (minicam-led restore, ExecStartPre de minicam-api) ; sans état gardé, la LED
+# garde son clignotement d'origine (heartbeat).
 L=/sys/class/leds/board-led
+S=/var/lib/minicam/led
 case "$1" in
-on) v=1 ;; off) v=0 ;;
-*) echo "usage: minicam-led on|off" >&2; exit 2 ;;
+on|off) state=$1 ;;
+restore) state=$(cat "$S" 2>/dev/null) || exit 0 ;;
+*) echo "usage: minicam-led on|off|restore" >&2; exit 2 ;;
 esac
+case "$state" in on) v=1 ;; off) v=0 ;; *) exit 0 ;; esac
 echo none > "$L/trigger"
 echo "$v" > "$L/brightness"
+[ "$1" = restore ] || echo "$state" > "$S"
