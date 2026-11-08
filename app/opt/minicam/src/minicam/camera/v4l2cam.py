@@ -122,6 +122,14 @@ def set_subdev_ctrl(subdev: str, cid: int, value: int) -> None:
         os.close(fd)
 
 
+def get_subdev_code(subdev_fd: int) -> int:
+    """Code du format actif du pad 0 du capteur."""
+    f = bytearray(_SUBDEV_FMT_SIZE)
+    struct.pack_into("<II", f, 0, V4L2_SUBDEV_FORMAT_ACTIVE, 0)
+    _ioctl(subdev_fd, VIDIOC_SUBDEV_G_FMT, f)
+    return struct.unpack_from("<I", f, 16)[0]
+
+
 def set_subdev_format(subdev: str, width: int, height: int, code: int) -> tuple[int, int, int]:
     """Format actif du pad 0 du capteur ; renvoie (largeur, hauteur, code)
     retenus par le driver."""
@@ -153,6 +161,7 @@ class V4L2Camera:
         self.width = width
         self.height = height
         self.bayer = bayer
+        self.bayer_actual = bayer
         self.bits = bits
         self.device = device or find_video()
         self.subdev = subdev or find_subdev(sensor_prefix)
@@ -219,6 +228,11 @@ class V4L2Camera:
 
             for cid, value in (ctrls or {}).items():
                 self.set_ctrl(cid, value)
+            # ordre Bayer réel, retournements compris : le driver imx477 change
+            # de code avec eux (imx290/327 : décale la fenêtre, code fixe)
+            code = get_subdev_code(self.sfd)
+            self.bayer_actual = next((b for b, c in MBUS[self.bits].items() if c == code),
+                                     self.bayer)
             if prepare is not None:
                 prepare()
             _ioctl(self.fd, VIDIOC_STREAMON,

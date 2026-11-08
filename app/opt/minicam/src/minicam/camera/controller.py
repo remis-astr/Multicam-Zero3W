@@ -302,6 +302,10 @@ class CameraController:
     def bayer_pattern(self) -> str:
         """Vrai ordre Bayer de l'image : celui du mode, tourné par
         l'orientation si le capteur ne décale pas sa lecture."""
+        cam = self._cam
+        if cam is not None:
+            # lu sur le capteur au démarrage du flux (V4L2Camera.start)
+            return cam.bayer_actual
         if self.profile.flip_bayer and self.orientation:
             return flipped_bayer(self.current_mode.bayer, self.orientation)
         return self.current_mode.bayer
