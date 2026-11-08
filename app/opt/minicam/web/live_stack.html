@@ -1236,7 +1236,8 @@ const live = new LivePreview(liveCanvas, (t) => { elLiveChip.textContent = t; },
     render: (img, meta, lock) => liveView?.showFrame(img, lock),
 });
 let liveWanted = false;  // Pi Zero 2 W : flux RAW seulement à la demande
-try { liveWanted = localStorage.getItem('live.direct') === '1'; } catch {}
+// Zero 3W : direct actif par défaut (bouton Direct pour le couper, choix gardé)
+try { liveWanted = localStorage.getItem('live.direct') !== '0'; } catch {}
 
 function liveSettings() {
     return { wsUrl: WS_RAW, roi: parseRoi(elRoi.value), bitDepth: null, format: 'raw',

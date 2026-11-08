@@ -977,7 +977,8 @@ function applyDisplay(s) {
     s.setGamma(o.gamma);
 }
 let liveWanted = false;  // Pi Zero 2 W : flux RAW seulement à la demande
-try { liveWanted = localStorage.getItem('lucky.live') === '1'; } catch {}
+// Zero 3W : direct actif par défaut (bouton Direct pour le couper, choix gardé)
+try { liveWanted = localStorage.getItem('lucky.live') !== '0'; } catch {}
 
 function liveSettings() {
     return {
