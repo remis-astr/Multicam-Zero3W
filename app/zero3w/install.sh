@@ -1,6 +1,7 @@
 #!/bin/sh
 # Installation de l'application sur la Zero 3W (à lancer en root sur la carte,
-# depuis la copie de app/ : sh zero3w/install.sh). Ne touche pas au réseau.
+# depuis la copie de app/ : sh zero3w/install.sh). Ne touche pas au client
+# Wi-Fi (netplan) ; ajoute la liaison USB et le point d'accès MULTICAM.
 set -e
 cd "$(dirname "$0")/.."
 DEBIAN_FRONTEND=noninteractive apt-get install -y -q \
@@ -30,10 +31,15 @@ install -m 644 zero3w/minicam-api.service /etc/systemd/system/minicam-api.servic
 # Liaison USB Ethernet (port OTG) : gadget + networkd, sans toucher au Wi-Fi
 install -m 644 zero3w/net/minicam-net-usb.service /etc/systemd/system/
 install -m 644 zero3w/net/40-minicam-usb.network /etc/systemd/network/
-# Point d'accès MULTICAM : fichiers préparés seulement (voir zero3w/net/)
+# Point d'accès MULTICAM (5 GHz canal 36, ap0 à côté du client wlan0)
+DEBIAN_FRONTEND=noninteractive apt-get install -y -q hostapd
+systemctl mask hostapd.service
 install -m 644 zero3w/net/hostapd-multicam.conf /etc/minicam/hostapd-multicam.conf
+install -m 755 zero3w/net/minicam-ap-up /usr/local/sbin/
+install -m 644 zero3w/net/minicam-ap.service /etc/systemd/system/
+install -m 644 zero3w/net/30-minicam-ap.network /etc/systemd/network/
 systemctl daemon-reload
-systemctl enable minicam-net-usb.service
+systemctl enable minicam-net-usb.service minicam-ap.service
 systemctl start minicam-net-usb.service
 networkctl reload
 systemctl enable minicam-api.service

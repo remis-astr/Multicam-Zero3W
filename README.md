@@ -71,14 +71,18 @@ matériel, ClearHDR (IMX585).
 - Liaison USB Ethernet : gadget RNDIS + ECM sur le port **OTG**
   (`minicam-net-usb.service`), networkd : carte 192.168.7.3, hôte 192.168.7.1
   par DHCP. Pas encore vue côté PC : le câble était sans doute sur le port USB 3.
-- Point d'accès `MULTICAM` : **préparé, pas activé** (`app/zero3w/net/`).
-  La puce AIC8800 accepte un client et un AP en même temps : `ap0` à côté de
-  `wlan0`. Attention au canal : la Livebox est en canal 100 (DFS), l'AP doit
-  alors rester hors DFS. Premier essai à faire avec un accès de secours.
+- Point d'accès `MULTICAM` (mot de passe `multicam`, comme sur le Pi) :
+  `minicam-ap.service`, interface `ap0` à côté du client `wlan0` (la puce
+  AIC8800 accepte un client et un AP sur deux canaux), 192.168.4.1, DHCP
+  .10 à .100 (networkd). **5 GHz canal 36 en 80 MHz**, pas 2,4 GHz comme
+  sur le Pi : en 2,4 GHz l'émission parasite la nappe caméra (123 erreurs
+  CRC MIPI CSI en 30 s, image dégradée, contre 0 en 5 GHz et une vingtaine
+  sans AP). Un téléphone uniquement 2,4 GHz ne le verra donc pas.
 
 ## Pièges
 
 - `systemctl reboot` reste parfois bloqué (2 fois sur ~5) : couper et remettre l'alimentation.
 - Ne jamais délier/relier rkcif, mipi-csi2 ou csi2-dphy à chaud : BUG noyau (`media_gobj_create`).
+- Nappe caméra non blindée : sensible au Wi-Fi 2,4 GHz (voir Réseau).
 - Nappe caméra : vérifier l'alignement au pas de 0,5 mm (un décalage d'une
   broche donne SDA/SCL à 0 ou collées au 3,3 V).

@@ -1,18 +1,16 @@
 #!/bin/sh
-# Crée ap0 à côté de wlan0 et lance hostapd (MULTICAM). PRÉPARÉ, PAS ENCORE
-# ESSAYÉ : à lancer la première fois à la main, la liaison USB ou un accès
-# console disponibles, au cas où le pilote Wi-Fi décrocherait.
-set -e
-CONF=/run/minicam/hostapd.conf
-mkdir -p /run/minicam
-iw dev ap0 info >/dev/null 2>&1 || iw dev wlan0 interface add ap0 type __ap
-cp /etc/minicam/hostapd-multicam.conf "$CONF"
-ch=$(iw dev wlan0 info | sed -n 's/.*channel \([0-9]*\) .*/\1/p')
-if [ -n "$ch" ]; then
-	if [ "$ch" -le 14 ]; then mode=g; else mode=a; fi
-	# canaux DFS (52-144) : un AP doit écouter les radars, on reste en 36
-	if [ "$ch" -lt 52 ] || [ "$ch" -gt 144 ]; then
-		sed -i "s/^hw_mode=.*/hw_mode=$mode/; s/^channel=.*/channel=$ch/" "$CONF"
-	fi
+# Crée ap0 à côté de wlan0 et lance hostapd (point d'accès MULTICAM).
+# Si hostapd s'arrête aussitôt en 80 MHz, repli en 20 MHz sur le même canal.
+CONF=/etc/minicam/hostapd-multicam.conf
+iw dev ap0 info >/dev/null 2>&1 || iw dev wlan0 interface add ap0 type __ap || exit 1
+/usr/sbin/hostapd "$CONF" &
+pid=$!
+sleep 5
+if kill -0 "$pid" 2>/dev/null; then
+	wait "$pid"
+	exit $?
 fi
-exec /usr/sbin/hostapd "$CONF"
+mkdir -p /run/minicam
+grep -v -E '^(ht_capab|vht_oper_chwidth|vht_oper_centr_freq_seg0_idx)=' "$CONF" > /run/minicam/hostapd-20.conf
+echo "hostapd refuse 80 MHz, repli en 20 MHz" >&2
+exec /usr/sbin/hostapd /run/minicam/hostapd-20.conf

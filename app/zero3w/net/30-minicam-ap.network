@@ -1,5 +1,5 @@
 # Point d'accès MULTICAM (interface virtuelle ap0, hostapd) : 192.168.4.1,
-# DHCP .10 à .100 comme sur Multicam Pi. PRÉPARÉ, PAS ENCORE INSTALLÉ.
+# DHCP .10 à .100 comme sur Multicam Pi.
 [Match]
 Name=ap0
 
