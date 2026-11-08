@@ -44,6 +44,7 @@ VIDIOC_STREAMOFF = 0x40045613
 VIDIOC_G_CTRL = 0xC008561B
 VIDIOC_S_CTRL = 0xC008561C
 VIDIOC_QUERYCTRL = 0xC0445624
+VIDIOC_G_EXT_CTRLS = 0xC0205647
 VIDIOC_SUBDEV_G_FMT = 0xC0585604
 VIDIOC_SUBDEV_S_FMT = 0xC0585605
 # _IOW('V', BASE_VIDIOC_PRIVATE + 1, int), BASE_VIDIOC_PRIVATE = 192
@@ -307,6 +308,15 @@ class V4L2Camera:
         c = bytearray(struct.pack("<Ii", cid, 0))
         _ioctl(self.sfd, VIDIOC_G_CTRL, c)
         return struct.unpack_from("<i", c, 4)[0]
+
+    def get_ctrl64(self, cid: int) -> int:
+        """Contrôle 64 bits (V4L2_CID_PIXEL_RATE...) par VIDIOC_G_EXT_CTRLS."""
+        ctrl = ctypes.create_string_buffer(20)          # v4l2_ext_control (packed)
+        struct.pack_into("<II", ctrl, 0, cid, 0)
+        ext = bytearray(32)                             # v4l2_ext_controls (arm64)
+        struct.pack_into("<IIIiI4xQ", ext, 0, 0, 1, 0, 0, 0, ctypes.addressof(ctrl))
+        _ioctl(self.sfd, VIDIOC_G_EXT_CTRLS, ext)
+        return struct.unpack_from("<q", ctrl, 12)[0]
 
     def ctrl_range(self, cid: int) -> tuple[int, int]:
         """(minimum, maximum) actuels d'un contrôle du capteur (les bornes de

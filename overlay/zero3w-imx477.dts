@@ -1,0 +1,159 @@
+/dts-v1/;
+/plugin/;
+
+/*
+ * Radxa Zero 3W (RK3566) : Raspberry Pi HQ Camera (Sony IMX477) sur le
+ * connecteur caméra 22 broches (nappe 15 -> 22, 2 voies).
+ *
+ * Driver : imx477_rk (DKMS, porté du driver Multicam du Pi, modes planétaires).
+ * Même chaîne que zero3w-imx327 : IMX477 -> csi2_dphy0 (2 voies) ->
+ * mipi_csi2 -> rkcif_mipi_lvds -> /dev/videoN, sans ISP.
+ * I2C2 broches m1, adresse 0x1a. GPIO3_C6 : alimentation du module.
+ * Horloge : quartz 24 MHz du module (déclarée, non générée).
+ * Liaison : 450 MHz = 900 Mbit/s par voie (comme sur le Pi).
+ * Nœud multicam-rkcif-gate servi par le module imx327_rk (installé aussi).
+ */
+
+#include <dt-bindings/gpio/gpio.h>
+
+&{/} {
+	imx477_xclk: imx477-xclk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <24000000>;
+		clock-output-names = "imx477_xclk";
+	};
+
+	/* Retient rkcif jusqu'au chargement de imx477_rk (voir le driver). */
+	multicam_gate: multicam-rkcif-gate {
+		compatible = "multicam,rkcif-gate";
+	};
+
+	imx477_pwr: imx477-pwr {
+		compatible = "regulator-fixed";
+		regulator-name = "imx477_pwr";
+		regulator-always-on;
+		regulator-boot-on;
+		enable-active-high;
+		gpio = <&gpio3 22 GPIO_ACTIVE_HIGH>;	/* GPIO3_C6 */
+	};
+};
+
+&i2c2 {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c2m1_xfer>;
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	imx477: camera-imx477@1a {
+		compatible = "sony,imx477";
+		reg = <0x1a>;
+		clocks = <&imx477_xclk>;
+		clock-frequency = <24000000>;
+		VANA-supply = <&imx477_pwr>;
+		VDIG-supply = <&imx477_pwr>;
+		VDDL-supply = <&imx477_pwr>;
+		rockchip,camera-module-index = <0>;
+		rockchip,camera-module-facing = "back";
+		rockchip,camera-module-name = "rpi-hq-imx477";
+		rockchip,camera-module-lens-name = "default";
+
+		port {
+			imx477_out: endpoint {
+				remote-endpoint = <&dphy0_in_imx477>;
+				data-lanes = <1 2>;
+				link-frequencies = /bits/ 64 <450000000>;
+			};
+		};
+	};
+};
+
+&csi2_dphy_hw {
+	status = "okay";
+};
+
+&csi2_dphy0 {
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			dphy0_in_imx477: endpoint@1 {
+				reg = <1>;
+				remote-endpoint = <&imx477_out>;
+				data-lanes = <1 2>;
+			};
+		};
+
+		port@1 {
+			reg = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			dphy0_out_imx477: endpoint@0 {
+				reg = <0>;
+				remote-endpoint = <&mipi_csi2_in_imx477>;
+			};
+		};
+	};
+};
+
+&mipi_csi2 {
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			mipi_csi2_in_imx477: endpoint@1 {
+				reg = <1>;
+				remote-endpoint = <&dphy0_out_imx477>;
+				data-lanes = <1 2>;
+			};
+		};
+
+		port@1 {
+			reg = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			mipi_csi2_out_imx477: endpoint@0 {
+				reg = <0>;
+				remote-endpoint = <&cif_mipi_in_imx477>;
+				data-lanes = <1 2>;
+			};
+		};
+	};
+};
+
+&rkcif_mipi_lvds {
+	status = "okay";
+	multicam-gate-supply = <&multicam_gate>;	/* lien fw_devlink seulement */
+
+	port {
+		cif_mipi_in_imx477: endpoint {
+			remote-endpoint = <&mipi_csi2_out_imx477>;
+			data-lanes = <1 2>;
+		};
+	};
+};
+
+&rkcif {
+	status = "okay";
+};
+
+&rkcif_mmu {
+	status = "okay";
+};

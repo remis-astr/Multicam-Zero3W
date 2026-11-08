@@ -69,13 +69,31 @@ def _asinh_k(ped: float, level: float) -> float:
     return (lo * hi) ** 0.5
 
 
-# Fréquence pixel du driver imx290/imx327 (V4L2_CID_PIXEL_RATE, fixe) : une
-# ligne dure (largeur + HBLANK) / _PIXEL_RATE.
+# Fréquence pixel : V4L2_CID_PIXEL_RATE du driver, lue à l'ouverture ; une
+# ligne dure (largeur + HBLANK) / fréquence pixel. Valeur de l'imx327 avant.
+V4L2_CID_PIXEL_RATE = 0x009F0902
 _PIXEL_RATE = 148.5e6
-# SHS >= 1 : la pose la plus longue d'une image est VMAX - 2 lignes
+# Pose la plus longue d'une image : VMAX - marge (lignes). IMX290/327 : SHS
+# >= 1, 2 lignes ; IMX477 : IMX477_EXPOSURE_OFFSET du driver, 22 lignes.
+_EXPOSURE_MARGINS = {"imx477": 22}
 _EXPOSURE_MARGIN = 2
-# Pas du gain de la famille IMX290 : 0,3 dB
+# Loi du registre de gain analogique. Famille IMX290 et Starvis 2 : pas de
+# 0,3 dB. IMX477 : gain = 1024 / (1024 - code), code 0..978 (x22,3).
 _GAIN_STEP_DB = 0.3
+_GAIN_LAW_1024 = {"imx477"}
+
+
+def _gain_from_code(sensor: str, code: int) -> float:
+    if sensor in _GAIN_LAW_1024:
+        return 1024 / (1024 - code)
+    return 10 ** (code * _GAIN_STEP_DB / 20)
+
+
+def _code_from_gain(sensor: str, gain: float) -> int:
+    gain = max(1.0, gain)
+    if sensor in _GAIN_LAW_1024:
+        return round(1024 - 1024 / gain)
+    return round(20 * math.log10(gain) / _GAIN_STEP_DB)
 # Gain de conversion (FDG_SEL) : "Gain Register HCG" du driver imx327-rk
 # (registre de gain + bit 8 HCG, écrits dans la même image). HCG / LCG à
 # registre égal : x2,535 mesuré sur le module Innomaker (Multicam A7S,
@@ -194,6 +212,8 @@ class CameraController:
         self._thread: threading.Thread | None = None
         self._running = False
         # Durée d'une ligne du mode ouvert (µs) et bornes de VBLANK
+        self._pixel_rate = _PIXEL_RATE
+        self._exp_margin = _EXPOSURE_MARGINS.get(self.sensor, _EXPOSURE_MARGIN)
         self._line_us = 2200 / _PIXEL_RATE * 1e6
         self._vblank_range = (0, 0)
         self._vblank = 0
@@ -275,7 +295,7 @@ class CameraController:
         du driver, x2,535 en HCG. Avant la première ouverture : celui du profil."""
         if self._gain_code_max is None:
             return self.profile.gain_max
-        g = 10 ** (self._gain_code_max * _GAIN_STEP_DB / 20)
+        g = _gain_from_code(self.sensor, self._gain_code_max)
         return g * _HCG_FACTOR if self._has_gain_cg else g
 
     @property
@@ -325,7 +345,11 @@ class CameraController:
             # la première image est déjà prise avec eux
             self._hblank_range = cam.ctrl_range(V4L2_CID_HBLANK)
             self._hblank = cam.get_ctrl(V4L2_CID_HBLANK)
-            self._line_us = (mode.size[0] + self._hblank) / _PIXEL_RATE * 1e6
+            try:
+                self._pixel_rate = float(cam.get_ctrl64(V4L2_CID_PIXEL_RATE)) or _PIXEL_RATE
+            except OSError:
+                self._pixel_rate = _PIXEL_RATE
+            self._line_us = (mode.size[0] + self._hblank) / self._pixel_rate * 1e6
             self._vblank_range = cam.ctrl_range(V4L2_CID_VBLANK)
             self._vblank = cam.get_ctrl(V4L2_CID_VBLANK)
             self._gain_code_max = cam.ctrl_range(V4L2_CID_ANALOGUE_GAIN)[1]
@@ -455,15 +479,15 @@ class CameraController:
         # 1080p), la ligne s'allonge (HMAX jusqu'à 65535, écrit pendant le
         # flux) : jusqu'à ~115 s. Ligne minimale du mode sinon.
         hmin, hmax = self._hblank_range
-        need = exposure_us * 1e-6 * _PIXEL_RATE / (vmax + height - _EXPOSURE_MARGIN)
+        need = exposure_us * 1e-6 * self._pixel_rate / (vmax + height - self._exp_margin)
         hblank = max(hmin, min(hmax, math.ceil(need) - width))
         if hblank != self._hblank:
             cam.set_ctrl(V4L2_CID_HBLANK, hblank)
             self._hblank = hblank
-            self._line_us = (width + hblank) / _PIXEL_RATE * 1e6
+            self._line_us = (width + hblank) / self._pixel_rate * 1e6
         lines = max(1, round(exposure_us / self._line_us))
-        vblank = max(vmin, min(vmax, lines + _EXPOSURE_MARGIN - height))
-        lines = min(lines, vblank + height - _EXPOSURE_MARGIN)
+        vblank = max(vmin, min(vmax, lines + self._exp_margin - height))
+        lines = min(lines, vblank + height - self._exp_margin)
         code, hcg, real_gain = self._gain_code(gain)
         # allonger l'image avant la pose (sa borne suit VBLANK), la raccourcir après
         order = ((V4L2_CID_VBLANK, vblank), (V4L2_CID_EXPOSURE, lines))
@@ -484,9 +508,9 @@ class CameraController:
         """Gain effectif -> (registre, HCG, gain effectif obtenu)."""
         hcg = self._has_gain_cg and gain >= _HCG_FROM
         reg_gain = gain / _HCG_FACTOR if hcg else gain
-        code = round(20 * math.log10(max(1.0, reg_gain)) / _GAIN_STEP_DB)
+        code = _code_from_gain(self.sensor, reg_gain)
         code = max(0, min(self._gain_code_max or 0, code))
-        return code, hcg, 10 ** (code * _GAIN_STEP_DB / 20) * (_HCG_FACTOR if hcg else 1.0)
+        return code, hcg, _gain_from_code(self.sensor, code) * (_HCG_FACTOR if hcg else 1.0)
 
     def _set_gain_ctrl(self, cam: V4L2Camera, code: int, hcg: bool) -> None:
         if self._has_gain_cg:
