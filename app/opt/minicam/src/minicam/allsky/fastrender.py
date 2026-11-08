@@ -159,17 +159,18 @@ def render(app, renderer, frame: np.ndarray, p, bits: int) -> "np.ndarray | None
     return out
 
 
-# --- encodeur H.264 matériel de l'A733 (native/aw_venc) -----------------------
-_AW_VENC = _LIB_PATH.parent / "aw_venc"
+# --- encodeur H.264 matériel (native/rk_venc, même interface que l'aw_venc de
+# l'A7S) : rkvenc du RK3566 par Rockchip MPP --------------------------------
+_HW_VENC = _LIB_PATH.parent / "rk_venc"
 
 
 def hw_h264_available() -> bool:
-    """aw_venc construit, bibliothèque Cedarc 2.0 et accès aux périphériques
-    (règle udev etc/udev/rules.d/99-cedar-venc.rules, groupe video)."""
+    """rk_venc construit (MPP installé : zero3w/build-mpp.sh) et accès aux
+    périphériques (règle udev zero3w/99-minicam-mpp.rules, groupe video)."""
     import os
-    return (_load() is not None and _AW_VENC.is_file() and os.access(_AW_VENC, os.X_OK)
+    return (_load() is not None and _HW_VENC.is_file() and os.access(_HW_VENC, os.X_OK)
             and all(os.access(d, os.R_OK | os.W_OK)
-                    for d in ("/dev/cedar_dev", "/dev/cedar_dev_ve2", "/dev/dma_heap/system")))
+                    for d in ("/dev/mpp_service", "/dev/dma_heap/system")))
 
 
 def nv12(frame: np.ndarray) -> np.ndarray:
@@ -187,5 +188,5 @@ def hw_h264_cmd(size: tuple, fps: float, crf: int) -> list:
     l'œil sur un ciel de nuit 4K, 02/11), une image clé par seconde."""
     w, h = size
     fps_i = max(1, int(round(fps)))
-    return [str(_AW_VENC), "--width", str(w), "--height", str(h), "--fps", str(fps_i),
+    return [str(_HW_VENC), "--width", str(w), "--height", str(h), "--fps", str(fps_i),
             "--qp", str(max(10, min(51, int(crf) + 4))), "--gop", str(fps_i)]

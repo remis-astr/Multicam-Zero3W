@@ -46,4 +46,11 @@ if [ -f /usr/include/vencoder.h ]; then
 	gcc -O2 -std=c11 -Wall -o aw_venc aw_venc.c -lvencoder -lMemAdapter -lpthread -lm -lrt -ldl
 	echo built aw_venc
 fi
+# hardware H.264 encoder of the RK3566 (rkvenc; needs Rockchip MPP,
+# zero3w/build-mpp.sh, headers in /usr/local/include/rockchip)
+if [ -f /usr/local/include/rockchip/rk_mpi.h ]; then
+	gcc -O2 -std=c11 -Wall -I/usr/local/include -o rk_venc rk_venc.c \
+		-L/usr/local/lib -Wl,-rpath,/usr/local/lib -lrockchip_mpp -lpthread
+	echo built rk_venc
+fi
 echo built libdevelop.so libstreakprep.so librender.so

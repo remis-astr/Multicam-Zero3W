@@ -1,0 +1,4 @@
+# Encodeur vidéo matériel du RK3566 (MPP, native/rk_venc) utilisable par le
+# service minicam-api (utilisateur radxa, groupe video) sans root
+KERNEL=="mpp_service", GROUP="video", MODE="0660"
+SUBSYSTEM=="dma_heap", KERNEL=="system", GROUP="video", MODE="0660"

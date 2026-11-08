@@ -73,7 +73,7 @@ def load(path: str):
     if fastrender.available():
         mod._FAST_RENDER = lambda renderer, frame, p, bits: fastrender.render(mod, renderer, frame, p, bits)
         if fastrender.hw_h264_available():
-            # H.264 des vidéos de nuit sur l'encodeur matériel de l'A733
+            # H.264 des vidéos de nuit sur l'encodeur matériel (rkvenc, native/rk_venc)
             mod._HW_H264 = types.SimpleNamespace(cmd=fastrender.hw_h264_cmd, nv12=fastrender.nv12)
     return mod
 

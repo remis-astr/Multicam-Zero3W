@@ -16,8 +16,10 @@ find /opt/minicam -name __pycache__ -prune -exec rm -rf {} +
 # Rendus Halide (aperçu, vidéo de nuit, traînées) : compilés sur la carte
 # (~2 min), refaits seulement quand les sources changent
 mkdir -p /opt/minicam/native
-cp opt/minicam/native/*.cpp opt/minicam/native/build.sh /opt/minicam/native/
-sum=$(cat /opt/minicam/native/*.cpp /opt/minicam/native/build.sh | sha256sum | cut -d' ' -f1)
+cp opt/minicam/native/*.cpp opt/minicam/native/*.c opt/minicam/native/build.sh /opt/minicam/native/
+# l'encodeur matériel (rk_venc) dépend aussi de la présence de MPP
+sum=$( (cat /opt/minicam/native/*.cpp /opt/minicam/native/*.c /opt/minicam/native/build.sh; \
+	ls /usr/local/include/rockchip/rk_mpi.h 2>/dev/null) | sha256sum | cut -d' ' -f1)
 if [ "$(cat /opt/minicam/native/.built 2>/dev/null)" != "$sum" ] || [ ! -f /opt/minicam/native/librender.so ]; then
     (cd /opt/minicam/native && sh build.sh) && echo "$sum" > /opt/minicam/native/.built
 fi
@@ -28,6 +30,10 @@ install -m 755 zero3w/sbin/minicam-select-sensor zero3w/sbin/minicam-settime zer
 install -m 440 zero3w/minicam.sudoers /etc/sudoers.d/minicam
 visudo -cf /etc/sudoers.d/minicam
 install -m 644 zero3w/minicam-api.service /etc/systemd/system/minicam-api.service
+# encodeur vidéo matériel (rk_venc) utilisable par le service (groupe video)
+install -m 644 zero3w/99-minicam-mpp.rules /etc/udev/rules.d/
+udevadm control --reload && udevadm trigger --subsystem-match=dma_heap --subsystem-match=mpp_class 2>/dev/null || true
+chgrp video /dev/mpp_service /dev/dma_heap/system 2>/dev/null && chmod 660 /dev/mpp_service /dev/dma_heap/system || true
 # Liaison USB Ethernet (port OTG) : gadget + networkd, sans toucher au Wi-Fi
 install -m 644 zero3w/net/minicam-net-usb.service /etc/systemd/system/
 install -m 644 zero3w/net/40-minicam-usb.network /etc/systemd/network/
