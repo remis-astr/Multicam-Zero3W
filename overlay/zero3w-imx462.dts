@@ -1,0 +1,161 @@
+/dts-v1/;
+/plugin/;
+
+/*
+ * Radxa Zero 3W (RK3566) : module Sony IMX462 sur le connecteur caméra
+ * 22 broches (nappe 15 -> 22, 2 voies).
+ *
+ * Même driver que l'IMX327 : imx327_rk (DKMS), compatible sony,imx462lqr
+ * (seul le bloc d'initialisation diffère). Même chaîne sans ISP :
+ *   IMX462 -> csi2_dphy0 (2 voies) -> mipi_csi2 -> rkcif_mipi_lvds -> /dev/videoN
+ * I2C2 broches m1, adresse 0x1a. GPIO3_C6 : alimentation du module.
+ * Horloge : oscillateur 74,25 MHz du module (comme sur le Pi :
+ * dtoverlay=imx462,clock-frequency=74250000), déclarée, non générée.
+ * Liaison : 445,5 MHz = 891 Mbit/s par voie (1080p 60 i/s) ; 297 MHz pour
+ * le 720p (le driver exige les deux fréquences).
+ */
+
+#include <dt-bindings/gpio/gpio.h>
+
+&{/} {
+	imx462_xclk: imx462-xclk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <74250000>;
+		clock-output-names = "imx462_xclk";
+	};
+
+	/* Retient rkcif jusqu'au chargement de imx462_rk (voir le driver). */
+	multicam_gate: multicam-rkcif-gate {
+		compatible = "multicam,rkcif-gate";
+	};
+
+	imx462_pwr: imx462-pwr {
+		compatible = "regulator-fixed";
+		regulator-name = "imx462_pwr";
+		regulator-always-on;
+		regulator-boot-on;
+		enable-active-high;
+		gpio = <&gpio3 22 GPIO_ACTIVE_HIGH>;	/* GPIO3_C6 */
+	};
+};
+
+&i2c2 {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c2m1_xfer>;
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	imx462: camera-imx462@1a {
+		compatible = "sony,imx462lqr";
+		reg = <0x1a>;
+		clocks = <&imx462_xclk>;
+		clock-names = "xclk";
+		clock-frequency = <74250000>;
+		vdda-supply = <&imx462_pwr>;
+		vddd-supply = <&imx462_pwr>;
+		vdddo-supply = <&imx462_pwr>;
+		rockchip,camera-module-index = <0>;
+		rockchip,camera-module-facing = "back";
+		rockchip,camera-module-name = "imx462";
+		rockchip,camera-module-lens-name = "default";
+
+		port {
+			imx462_out: endpoint {
+				remote-endpoint = <&dphy0_in_imx462>;
+				data-lanes = <1 2>;
+				link-frequencies = /bits/ 64 <445500000 297000000>;	/* 1080p/540p/480p, 720p */
+			};
+		};
+	};
+};
+
+&csi2_dphy_hw {
+	status = "okay";
+};
+
+&csi2_dphy0 {
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			dphy0_in_imx462: endpoint@1 {
+				reg = <1>;
+				remote-endpoint = <&imx462_out>;
+				data-lanes = <1 2>;
+			};
+		};
+
+		port@1 {
+			reg = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			dphy0_out_imx462: endpoint@0 {
+				reg = <0>;
+				remote-endpoint = <&mipi_csi2_in_imx462>;
+			};
+		};
+	};
+};
+
+&mipi_csi2 {
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			mipi_csi2_in_imx462: endpoint@1 {
+				reg = <1>;
+				remote-endpoint = <&dphy0_out_imx462>;
+				data-lanes = <1 2>;
+			};
+		};
+
+		port@1 {
+			reg = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			mipi_csi2_out_imx462: endpoint@0 {
+				reg = <0>;
+				remote-endpoint = <&cif_mipi_in_imx462>;
+				data-lanes = <1 2>;
+			};
+		};
+	};
+};
+
+&rkcif_mipi_lvds {
+	status = "okay";
+	multicam-gate-supply = <&multicam_gate>;	/* lien fw_devlink seulement */
+
+	port {
+		cif_mipi_in_imx462: endpoint {
+			remote-endpoint = <&mipi_csi2_out_imx462>;
+			data-lanes = <1 2>;
+		};
+	};
+};
+
+&rkcif {
+	status = "okay";
+};
+
+&rkcif_mmu {
+	status = "okay";
+};
