@@ -12,7 +12,7 @@
  * still night sky must not turn into blocks (same choice as aw_venc).
  *
  * Needs Rockchip MPP (librockchip_mpp, built from rockchip-linux/mpp) and
- * read/write access to /dev/mpp_service and /dev/dma_heap/* (udev rule
+ * read/write access to /dev/mpp_service and /dev/dma_heap/system (udev rule
  * zero3w/99-minicam-mpp.rules, group video).
  *
  * Call sequence after test/mpi_enc_test.c of rockchip-linux/mpp (Apache-2.0).
@@ -187,12 +187,12 @@ int main(int argc, char **argv)
 	mpp_enc_cfg_set_s32(cfg, "rc:fps_out_num", (RK_S32)o.fps);
 	mpp_enc_cfg_set_s32(cfg, "rc:fps_out_denom", 1);
 	mpp_enc_cfg_set_s32(cfg, "rc:gop", (RK_S32)o.gop);
-	mpp_enc_cfg_set_s32(cfg, "qp:init", o.qp_p);
-	mpp_enc_cfg_set_s32(cfg, "qp:min", o.qp_p);
-	mpp_enc_cfg_set_s32(cfg, "qp:max", o.qp_p);
-	mpp_enc_cfg_set_s32(cfg, "qp:min_i", o.qp_i);
-	mpp_enc_cfg_set_s32(cfg, "qp:max_i", o.qp_i);
-	mpp_enc_cfg_set_s32(cfg, "qp:ip", o.qp_p - o.qp_i);
+	mpp_enc_cfg_set_s32(cfg, "rc:qp_init", o.qp_p);
+	mpp_enc_cfg_set_s32(cfg, "rc:qp_min", o.qp_p);
+	mpp_enc_cfg_set_s32(cfg, "rc:qp_max", o.qp_p);
+	mpp_enc_cfg_set_s32(cfg, "rc:qp_min_i", o.qp_i);
+	mpp_enc_cfg_set_s32(cfg, "rc:qp_max_i", o.qp_i);
+	mpp_enc_cfg_set_s32(cfg, "rc:qp_ip", o.qp_p - o.qp_i);
 
 	mpp_enc_cfg_set_s32(cfg, "codec:type", MPP_VIDEO_CodingAVC);
 	mpp_enc_cfg_set_s32(cfg, "h264:profile", 100);	/* High */

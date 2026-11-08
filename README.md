@@ -67,7 +67,7 @@ module, rallumer. L'ordre Bayer est lu sur le capteur au démarrage du flux.
 | Aperçu | rendu demi-résolution Halide 26 ms CPU (numpy : 45 ms) ; photo 1080p 93 ms |
 | Flux `/ws/raw` (Wi-Fi 5 GHz) | ROI 640×480 8 bits : 60 i/s en 1080p, 91 i/s en 480p ; 16 bits 54 i/s ; 1080p plein 16 bits 8 i/s (limite Wi-Fi, 34 Mo/s) |
 | SER sur la carte | 1080p 16 bits écrit à 47 Mo/s |
-| Timelapse allsky | vidéo H.264 logicielle (x264 medium) : 1,1 s par image 1080p avec le rendu Halide (119 images en 129 s ; 212 s sans Halide) |
+| Timelapse allsky | vidéo H.264 sur l'encodeur matériel (rkvenc, `native/rk_venc`, QP fixe) : 119 images 1080p en 86 s, rendu compris (x264 logiciel : 129 s ; sans Halide : 212 s) ; encodage seul ~20 ms par image 1080p |
 
 ## Repris de Multicam A7S
 
@@ -75,10 +75,13 @@ Balance des blancs automatique, courbe asinh de nuit, champs R/B dans le bon
 ordre, borne de gain lue sur la caméra et pastille LCG/HCG, coupure des
 poses longues, enregistrement SER, timelapse allsky (vidéo MP4 par le moteur
 AllskyStudio, détection des traînées par règles, événements, mesure du gain
-automatique), téléchargement par morceaux dans la galerie. Rendus Halide (`app/opt/minicam/native`, compilés sur la carte
+automatique), téléchargement par morceaux dans la galerie. Encodeur vidéo matériel
+(`native/rk_venc`, même interface que l'`aw_venc` de l'A7S) sur Rockchip MPP
+compilé par `zero3w/build-mpp.sh` (MPP 1.0.10 ; le dépôt GitHub n'a plus les
+sources des décodeurs H.265/VP9/AV1, coupés). Rendus Halide (`app/opt/minicam/native`, compilés sur la carte
 par `install.sh`, ~2 min). **Pas repris** : tout ce qui passe par le NPU
 de l'A733 (modèles `.nb` à reconvertir en `.rknn`), encodeur vidéo
-matériel, ClearHDR (IMX585).
+ClearHDR (IMX585).
 
 ## Réseau
 
