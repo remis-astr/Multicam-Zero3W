@@ -110,6 +110,61 @@ sub(rf'(static struct i2c_driver {name}_i2c_driver = \{{.*?\.name\s*=\s*)"{name}
 if name in ("imx585", "imx662", "imx678"):
     s = s.replace("dev_info(", "dev_dbg(")
 
+# Starvis 2 (IMX585, IMX678): "Gain Register HCG", gain register (bits 0-7)
+# and conversion gain (bit 8, FDG_SEL0) written in the same frame under
+# REGHOLD, as on the IMX327 (imx327-rk): the application switches LCG/HCG
+# without a brightness jump. Ratios measured on Multicam A7S: IMX585 HCG
+# x5.85 (switch from x19), IMX678 x2.48 (from x8). Own id: the IMX327's
+# (USER_BASE + 0x2000 + 7) is VMAX on the IMX585.
+if name in ("imx585", "imx678"):
+    W1 = {"imx585": "cci_write({n}->regmap, CCI_REG8({r}), {v}, &ret)",
+          "imx678": "ret |= {n}_write_reg_1byte({n}, {r}, {v})"}[name]
+    W2 = {"imx585": "cci_write({n}->regmap, IMX585_REG_ANALOG_GAIN, {v}, &ret)",
+          "imx678": "ret |= {n}_write_reg_2byte({n}, IMX678_REG_ANALOG_GAIN, {v})"}[name]
+    w = lambda t, **k: t.format(n=name, **k)
+    defs = f"""
+#define V4L2_CID_MULTICAM_GAIN_CG	(V4L2_CID_USER_BASE + 0x2000 + 20)
+#define MULTICAM_GAIN_CG_HCG		BIT(8)
+"""
+    i = s.index('#include "multicam_rk_compat.h"') + len('#include "multicam_rk_compat.h"')
+    s = s[:i] + "\n" + defs + s[i:]
+    cfg = f"""static const struct v4l2_ctrl_config {name}_cfg_gain_cg = {{
+	.ops  = &{name}_ctrl_ops,
+	.id   = V4L2_CID_MULTICAM_GAIN_CG,
+	.name = "Gain Register HCG",
+	.type = V4L2_CTRL_TYPE_INTEGER,
+	.min  = 0,
+	.max  = MULTICAM_GAIN_CG_HCG | 0xff,
+	.step = 1,
+	.def  = 0,
+}};
+
+"""
+    sub(rf"(static const struct v4l2_ctrl_config {name}_cfg_hcg = \{{)", cfg.replace("\\", "\\\\") + r"\1")
+    sub(rf"(\n\t{name}->hcg_ctrl\s*= v4l2_ctrl_new_custom\((\w+), &{name}_cfg_hcg, NULL\);)",
+        rf"\1\n\tv4l2_ctrl_new_custom(\2, &{name}_cfg_gain_cg, NULL);")
+    cache = f"""	/* Multicam: conversion gain + gain register, cached for stream start */
+	if (ctrl->id == V4L2_CID_MULTICAM_GAIN_CG) {{
+		{name}->hcg = !!(ctrl->val & MULTICAM_GAIN_CG_HCG);
+		{name}->hcg_ctrl->val = {name}->hcg_ctrl->cur.val = {name}->hcg;
+		{name}->gain->val = {name}->gain->cur.val = ctrl->val & 0xff;
+	}}
+
+"""
+    anchor = {"imx585": "\t/* Apply control only when powered (runtime active). */",
+              "imx678": "\t/*\n\t * Applying V4L2 control value only happens"}[name]
+    assert s.count(anchor) == 1, anchor
+    s = s.replace(anchor, cache + anchor)
+    case = f"""	case V4L2_CID_MULTICAM_GAIN_CG:
+		ret = 0;
+		{w(W1, r="0x3001", v="1")};
+		{w(W1, r="0x3030", v=name + "->hcg ? 1 : 0")};
+		{w(W2, v=name + "->gain->val")};
+		{w(W1, r="0x3001", v="0")};
+		break;
+"""
+    sub(r"(\tcase V4L2_CID_ANALOGUE_GAIN:\n)", case.replace("\\", "\\\\") + r"\1")
+
 # vendor kernel ships imx378.ko for "sony,imx378": leave it that compatible
 if name == "imx477":
     sub(r'\t\{ \.compatible = "sony,imx378", \.data = &imx378_compatible \},\n',

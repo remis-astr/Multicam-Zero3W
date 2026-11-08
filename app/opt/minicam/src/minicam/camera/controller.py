@@ -95,16 +95,28 @@ def _code_from_gain(sensor: str, gain: float) -> int:
     if sensor in _GAIN_LAW_1024:
         return round(1024 - 1024 / gain)
     return round(20 * math.log10(gain) / _GAIN_STEP_DB)
-# Gain de conversion (FDG_SEL) : "Gain Register HCG" du driver imx327-rk
-# (registre de gain + bit 8 HCG, écrits dans la même image). HCG / LCG à
-# registre égal : x2,535 mesuré sur le module Innomaker (Multicam A7S,
-# 26/10/2026), bruit de lecture ~26 % plus bas à gain égal. Bascule en HCG à
-# partir de x3 de gain effectif, gain du registre divisé d'autant : pas de
-# saut de luminosité.
+# Gain de conversion (FDG_SEL) : contrôle "Gain Register HCG" des drivers
+# (registre de gain + bit 8 HCG, écrits dans la même image sous REGHOLD).
+# Bascule en HCG à partir d'un gain effectif, gain du registre divisé par le
+# rapport HCG/LCG : pas de saut de luminosité. Rapports mesurés sur Multicam
+# A7S (propres au capteur, pas à la carte) :
+#  - IMX327 (et IMX462, même famille, non mesuré) : x2,535 (26/10/2026),
+#    bruit de lecture ~26 % plus bas, bascule dès x3 ; driver imx327-rk ;
+#  - IMX585 : x5,85, bascule dès x19 (registre >= 34, minimum du driver en
+#    HCG) ; IMX678 : x2,48, dès x8 (idem) ; drivers imx585-rk / imx678-rk.
+# Starvis 2 : registre borné à 120 (36 dB, comme l'A7S : x374 en HCG sur
+# l'IMX585, x159 sur l'IMX678) ; le driver va à 240 (gain numérique).
 V4L2_CID_IMX290_GAIN_CG = 0x00982907
+V4L2_CID_MULTICAM_GAIN_CG = 0x00982914
 _GAIN_CG_HCG = 0x100
-_HCG_FACTOR = 2.535
-_HCG_FROM = 3.0
+# capteur : (contrôle, rapport HCG/LCG, gain effectif de bascule)
+_GAIN_CG = {
+    "imx327": (V4L2_CID_IMX290_GAIN_CG, 2.535, 3.0),
+    "imx462": (V4L2_CID_IMX290_GAIN_CG, 2.535, 3.0),
+    "imx585": (V4L2_CID_MULTICAM_GAIN_CG, 5.85, 19.0),
+    "imx678": (V4L2_CID_MULTICAM_GAIN_CG, 2.48, 8.0),
+}
+_GAIN_REG_CAP = {"imx585": 120, "imx678": 120, "imx662": 120}
 
 # Images à attendre après un changement de pose/gain avant qu'une capture
 # reflète les nouveaux réglages (le capteur les prend à la frontière d'image
@@ -167,6 +179,9 @@ class CameraController:
         # l'ouverture), sous profile.gain_max qui comptait le gain numérique
         # de l'ISP du Pi.
         self._gain_code_max: int | None = None
+        self._has_gain_cg = False
+        self._gain_cg_id, self._hcg_factor, self._hcg_from = _GAIN_CG.get(
+            self.sensor, (V4L2_CID_IMX290_GAIN_CG, 1.0, float("inf")))
         self._has_gain_cg = False
         self.hcg_active = False
         # borné à l'ouverture (gain_max dépend du driver chargé)
@@ -297,7 +312,7 @@ class CameraController:
         if self._gain_code_max is None:
             return self.profile.gain_max
         g = _gain_from_code(self.sensor, self._gain_code_max)
-        return g * _HCG_FACTOR if self._has_gain_cg else g
+        return g * self._hcg_factor if self._has_gain_cg else g
 
     @property
     def bayer_pattern(self) -> str:
@@ -357,12 +372,17 @@ class CameraController:
             self._line_us = (mode.size[0] + self._hblank) / self._pixel_rate * 1e6
             self._vblank_range = cam.ctrl_range(V4L2_CID_VBLANK)
             self._vblank = cam.get_ctrl(V4L2_CID_VBLANK)
-            self._gain_code_max = cam.ctrl_range(V4L2_CID_ANALOGUE_GAIN)[1]
-            try:
-                cam.ctrl_range(V4L2_CID_IMX290_GAIN_CG)
-                self._has_gain_cg = True
-            except OSError:
-                self._has_gain_cg = False
+            self._gain_code_max = min(cam.ctrl_range(V4L2_CID_ANALOGUE_GAIN)[1],
+                                      _GAIN_REG_CAP.get(self.sensor, 1 << 30))
+            self._has_gain_cg = False
+            if self.sensor in _GAIN_CG:
+                self._gain_cg_id, self._hcg_factor, self._hcg_from = _GAIN_CG[self.sensor]
+                try:
+                    cam.ctrl_range(self._gain_cg_id)
+                    self._has_gain_cg = True
+                except OSError:
+                    pass
+            if not self._has_gain_cg:
                 log.warning("Driver sans contrôle LCG/HCG : gain LCG seul")
             self._cam = cam
             self.gain = min(self.gain, self.gain_max)
@@ -511,15 +531,15 @@ class CameraController:
 
     def _gain_code(self, gain: float) -> tuple[int, bool, float]:
         """Gain effectif -> (registre, HCG, gain effectif obtenu)."""
-        hcg = self._has_gain_cg and gain >= _HCG_FROM
-        reg_gain = gain / _HCG_FACTOR if hcg else gain
+        hcg = self._has_gain_cg and gain >= self._hcg_from
+        reg_gain = gain / self._hcg_factor if hcg else gain
         code = _code_from_gain(self.sensor, reg_gain)
         code = max(0, min(self._gain_code_max or 0, code))
-        return code, hcg, _gain_from_code(self.sensor, code) * (_HCG_FACTOR if hcg else 1.0)
+        return code, hcg, _gain_from_code(self.sensor, code) * (self._hcg_factor if hcg else 1.0)
 
     def _set_gain_ctrl(self, cam: V4L2Camera, code: int, hcg: bool) -> None:
         if self._has_gain_cg:
-            cam.set_ctrl(V4L2_CID_IMX290_GAIN_CG, code | (_GAIN_CG_HCG if hcg else 0))
+            cam.set_ctrl(self._gain_cg_id, code | (_GAIN_CG_HCG if hcg else 0))
         else:
             cam.set_ctrl(V4L2_CID_ANALOGUE_GAIN, code)
         self.hcg_active = hcg
@@ -716,7 +736,7 @@ class CameraController:
         None si le driver n'a pas la bascule."""
         if not self._has_gain_cg:
             return None
-        return {"threshold": _HCG_FROM, "active": self.hcg_active}
+        return {"threshold": self._hcg_from, "active": self.hcg_active}
 
     def reset_mode_to_default(self) -> None:
         """Revenir (caméra fermée) au mode par défaut, persisté pour le

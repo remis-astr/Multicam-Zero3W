@@ -32,6 +32,10 @@
 #include <media/v4l2-mediabus.h>
 #include "multicam_rk_compat.h"
 
+#define V4L2_CID_MULTICAM_GAIN_CG	(V4L2_CID_USER_BASE + 0x2000 + 20)
+#define MULTICAM_GAIN_CG_HCG		BIT(8)
+
+
 /* --------------------------------------------------------------------------
  * Driver-local custom controls
  * --------------------------------------------------------------------------
@@ -1264,6 +1268,13 @@ static int imx585_set_ctrl(struct v4l2_ctrl *ctrl)
 		break;
 	}
 
+	/* Multicam: conversion gain + gain register, cached for stream start */
+	if (ctrl->id == V4L2_CID_MULTICAM_GAIN_CG) {
+		imx585->hcg = !!(ctrl->val & MULTICAM_GAIN_CG_HCG);
+		imx585->hcg_ctrl->val = imx585->hcg_ctrl->cur.val = imx585->hcg;
+		imx585->gain->val = imx585->gain->cur.val = ctrl->val & 0xff;
+	}
+
 	/* Apply control only when powered (runtime active). */
 	if (!pm_runtime_get_if_active(imx585->clientdev))
 		return 0;
@@ -1288,6 +1299,13 @@ static int imx585_set_ctrl(struct v4l2_ctrl *ctrl)
 						    "FDG_SEL0 write failed (%d)\n", ret);
 			dev_dbg(imx585->clientdev, "HCG write reg=%u\n", ctrl->val);
 		}
+		break;
+	case V4L2_CID_MULTICAM_GAIN_CG:
+		ret = 0;
+		cci_write(imx585->regmap, CCI_REG8(0x3001), 1, &ret);
+		cci_write(imx585->regmap, CCI_REG8(0x3030), imx585->hcg ? 1 : 0, &ret);
+		cci_write(imx585->regmap, IMX585_REG_ANALOG_GAIN, imx585->gain->val, &ret);
+		cci_write(imx585->regmap, CCI_REG8(0x3001), 0, &ret);
 		break;
 	case V4L2_CID_ANALOGUE_GAIN:
 		dev_dbg(imx585->clientdev, "ANALOG_GAIN=%u (%s)\n",
@@ -1531,6 +1549,17 @@ static const struct v4l2_ctrl_config imx585_cfg_hdr_gain = {
 	.qmenu = hdr_gain_adder_menu,
 };
 
+static const struct v4l2_ctrl_config imx585_cfg_gain_cg = {
+	.ops  = &imx585_ctrl_ops,
+	.id   = V4L2_CID_MULTICAM_GAIN_CG,
+	.name = "Gain Register HCG",
+	.type = V4L2_CTRL_TYPE_INTEGER,
+	.min  = 0,
+	.max  = MULTICAM_GAIN_CG_HCG | 0xff,
+	.step = 1,
+	.def  = 0,
+};
+
 static const struct v4l2_ctrl_config imx585_cfg_hcg = {
 	.ops  = &imx585_ctrl_ops,
 	.id   = V4L2_CID_IMX585_HCG_GAIN,
@@ -1677,6 +1706,7 @@ static int imx585_init_controls(struct imx585 *imx585)
 	imx585->gdc_exp_ctrl_h  = v4l2_ctrl_new_custom(hdl, &imx585_cfg_grad_exp_h, NULL);
 	imx585->hdr_gain_ctrl   = v4l2_ctrl_new_custom(hdl, &imx585_cfg_hdr_gain, NULL);
 	imx585->hcg_ctrl        = v4l2_ctrl_new_custom(hdl, &imx585_cfg_hcg, NULL);
+	v4l2_ctrl_new_custom(hdl, &imx585_cfg_gain_cg, NULL);
 
 	imx585->vmax_ctrl        = v4l2_ctrl_new_custom(hdl, &imx585_cfg_vmax, NULL);
 	imx585->hmax_ctrl        = v4l2_ctrl_new_custom(hdl, &imx585_cfg_hmax, NULL);

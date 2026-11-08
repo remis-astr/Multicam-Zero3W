@@ -33,6 +33,10 @@
 #include <media/v4l2-mediabus.h>
 #include "multicam_rk_compat.h"
 
+#define V4L2_CID_MULTICAM_GAIN_CG	(V4L2_CID_USER_BASE + 0x2000 + 20)
+#define MULTICAM_GAIN_CG_HCG		BIT(8)
+
+
 // Support for rpi kernel pre git commit 314a685
 #ifndef MEDIA_BUS_FMT_SENSOR_DATA
 #define MEDIA_BUS_FMT_SENSOR_DATA       0x7002
@@ -1289,6 +1293,13 @@ static int imx678_set_ctrl(struct v4l2_ctrl *ctrl)
 		return 0;
 	}
 
+	/* Multicam: conversion gain + gain register, cached for stream start */
+	if (ctrl->id == V4L2_CID_MULTICAM_GAIN_CG) {
+		imx678->hcg = !!(ctrl->val & MULTICAM_GAIN_CG_HCG);
+		imx678->hcg_ctrl->val = imx678->hcg_ctrl->cur.val = imx678->hcg;
+		imx678->gain->val = imx678->gain->cur.val = ctrl->val & 0xff;
+	}
+
 	/*
 	 * Applying V4L2 control value only happens
 	 * when power is up for streaming
@@ -1329,6 +1340,13 @@ static int imx678_set_ctrl(struct v4l2_ctrl *ctrl)
 		dev_dbg(&client->dev, "V4L2_CID_HCG_ENABLE: %d\n", ctrl->val);
 		break;
 		}
+	case V4L2_CID_MULTICAM_GAIN_CG:
+		ret = 0;
+		ret |= imx678_write_reg_1byte(imx678, 0x3001, 1);
+		ret |= imx678_write_reg_1byte(imx678, 0x3030, imx678->hcg ? 1 : 0);
+		ret |= imx678_write_reg_2byte(imx678, IMX678_REG_ANALOG_GAIN, imx678->gain->val);
+		ret |= imx678_write_reg_1byte(imx678, 0x3001, 0);
+		break;
 	case V4L2_CID_ANALOGUE_GAIN:
 		{
 		u32 gain = ctrl->val;
@@ -1470,6 +1488,17 @@ static const struct v4l2_ctrl_config imx678_crop_cfgs[] = {
 		.min = IMX678_ROI_MIN_H, .max = IMX678_NATIVE_HEIGHT / IMX678_ROI_STEP_H * IMX678_ROI_STEP_H,
 		.step = IMX678_ROI_STEP_H, .def = IMX678_ROI_DEF_H,
 	},
+};
+
+static const struct v4l2_ctrl_config imx678_cfg_gain_cg = {
+	.ops  = &imx678_ctrl_ops,
+	.id   = V4L2_CID_MULTICAM_GAIN_CG,
+	.name = "Gain Register HCG",
+	.type = V4L2_CTRL_TYPE_INTEGER,
+	.min  = 0,
+	.max  = MULTICAM_GAIN_CG_HCG | 0xff,
+	.step = 1,
+	.def  = 0,
 };
 
 static const struct v4l2_ctrl_config imx678_cfg_hcg = {
@@ -2086,6 +2115,7 @@ static int imx678_init_controls(struct imx678 *imx678)
 	imx678->vflip = v4l2_ctrl_new_std(ctrl_hdlr, &imx678_ctrl_ops, V4L2_CID_VFLIP, 0, 1, 1, 0);
 
 	imx678->hcg_ctrl = v4l2_ctrl_new_custom(ctrl_hdlr, &imx678_cfg_hcg, NULL);
+	v4l2_ctrl_new_custom(ctrl_hdlr, &imx678_cfg_gain_cg, NULL);
 	imx678->crop_x = v4l2_ctrl_new_custom(ctrl_hdlr, &imx678_crop_cfgs[0], NULL);
 	imx678->crop_y = v4l2_ctrl_new_custom(ctrl_hdlr, &imx678_crop_cfgs[1], NULL);
 	imx678->roi_w = v4l2_ctrl_new_custom(ctrl_hdlr, &imx678_crop_cfgs[2], NULL);
