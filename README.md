@@ -13,7 +13,7 @@ Carte : `multicam-z3w`, 192.168.1.36 (Wi-Fi Livebox), SSH root/radxa.
 | Dossier | Contenu |
 |---|---|
 | `driver/imx327-rk/` | Pilote IMX327 (DKMS `imx327-rk`, version 0.5), dérivé du `imx290-crop` du Pi |
-| `overlay/` | Overlays : `zero3w-imx327` (caméra sur rkcif, sans ISP), `zero3w-npu` |
+| `overlay/` | Overlays caméra `zero3w-<capteur>` (rkcif, sans ISP) et `zero3w-npu` ; `gen-starvis2-overlays.py` |
 | `app/` | Application (copie de la version Pi + changements Zero 3W) |
 | `app/zero3w/` | Installation propre à la Zero 3W : `install.sh`, service, sudoers, scripts restreints, réseau |
 | `tools/npu-bench/` | Mesure du NPU (librknnrt) |
@@ -40,6 +40,21 @@ Particularités du pilote (`driver/imx327-rk`) :
   sondés, fw_devlink le retarde jusqu'au chargement du module ;
 - contrôle « Gain Register HCG » (0x00982907) : registre de gain + bit HCG
   écrits dans la même image (REGHOLD) ; gain jusqu'à 36 dB.
+
+## Capteurs
+
+| Capteur | Driver (DKMS) | Overlay | État |
+|---|---|---|---|
+| IMX327 | `imx327-rk` | 2 voies, quartz 74,25 MHz | validé |
+| IMX462 | `imx327-rk` (sony,imx462lqr) | 2 voies, 74,25 MHz | prêt, pas essayé |
+| IMX477 (caméra HQ) | `imx477-rk` | 2 voies, 24 MHz, 900 Mbit/s | image OK (08/11/2026) |
+| IMX585 / IMX678 / IMX662 | `imx585-rk`, `imx678-rk`, `imx662-rk` | 4 voies, 24 MHz, 891 Mbit/s (valeurs de l'A7S) | prêts, pas essayés |
+
+Drivers portés du Pi par `tools/port_sensor_driver.py` (API 6.1, ops exigées
+par rkcif, format de l'image pour tous les pads : csi2-dphy demande le pad 1,
+celui des métadonnées dans les drivers Pi). Changer de capteur :
+`minicam-select-sensor <capteur>` (ou page Capteur), éteindre, brancher le
+module, rallumer. L'ordre Bayer est lu sur le capteur au démarrage du flux.
 
 ## Mesures (IMX327 Innomaker, 2 voies, 891 Mb/s)
 

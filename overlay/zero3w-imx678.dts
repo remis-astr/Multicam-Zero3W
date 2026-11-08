@@ -1,0 +1,163 @@
+/dts-v1/;
+/plugin/;
+
+/*
+ * Radxa Zero 3W (RK3566) : Sony IMX678 (Soho Enterprise SE678MBD-C, StarlightEye)
+ * sur le connecteur caméra 22 broches, nappe 22 broches, 4 voies MIPI.
+ * GÉNÉRÉ par gen-starvis2-overlays.py depuis zero3w-imx477.dts. PAS ENCORE
+ * ESSAYÉ avec ce capteur.
+ *
+ * Driver : imx678_rk (DKMS, porté du driver Multicam du Pi, Will Whang).
+ * IMX678 -> csi2_dphy0 (4 voies) -> mipi_csi2 -> rkcif_mipi_lvds ->
+ * /dev/videoN, sans ISP. I2C2 broches m1, adresse 0x1a.
+ * GPIO3_C6 : activation du module. Module alimenté à part en 5 V si besoin
+ * (IMX678 Soho sur l'A7S : jamais sur le 5 V du connecteur GPIO).
+ * Horloge : quartz 24 MHz du module (déclaré, non généré) ; autre quartz
+ * (37,125 / 74,25 MHz) : changer les deux clock-frequency.
+ * Liaison : 445,5 MHz = 891 Mbit/s par voie (validé sur l'A7S).
+ * Nœud multicam-rkcif-gate servi par le module imx327_rk (installé aussi).
+ */
+
+#include <dt-bindings/gpio/gpio.h>
+
+&{/} {
+	imx678_xclk: imx678-xclk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <24000000>;
+		clock-output-names = "imx678_xclk";
+	};
+
+	/* Retient rkcif jusqu'au chargement de imx678_rk (voir le driver). */
+	multicam_gate: multicam-rkcif-gate {
+		compatible = "multicam,rkcif-gate";
+	};
+
+	imx678_pwr: imx678-pwr {
+		compatible = "regulator-fixed";
+		regulator-name = "imx678_pwr";
+		regulator-always-on;
+		regulator-boot-on;
+		enable-active-high;
+		gpio = <&gpio3 22 GPIO_ACTIVE_HIGH>;	/* GPIO3_C6 */
+	};
+};
+
+&i2c2 {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c2m1_xfer>;
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	imx678: camera-imx678@1a {
+		compatible = "sony,imx678";
+		reg = <0x1a>;
+		clocks = <&imx678_xclk>;
+		clock-frequency = <24000000>;
+		VANA-supply = <&imx678_pwr>;
+		VDIG-supply = <&imx678_pwr>;
+		VDDL-supply = <&imx678_pwr>;
+		rockchip,camera-module-index = <0>;
+		rockchip,camera-module-facing = "back";
+		rockchip,camera-module-name = "imx678";
+		rockchip,camera-module-lens-name = "default";
+
+		port {
+			imx678_out: endpoint {
+				remote-endpoint = <&dphy0_in_imx678>;
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <445500000>;	/* 891 Mbit/s par voie */
+			};
+		};
+	};
+};
+
+&csi2_dphy_hw {
+	status = "okay";
+};
+
+&csi2_dphy0 {
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			dphy0_in_imx678: endpoint@1 {
+				reg = <1>;
+				remote-endpoint = <&imx678_out>;
+				data-lanes = <1 2 3 4>;
+			};
+		};
+
+		port@1 {
+			reg = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			dphy0_out_imx678: endpoint@0 {
+				reg = <0>;
+				remote-endpoint = <&mipi_csi2_in_imx678>;
+			};
+		};
+	};
+};
+
+&mipi_csi2 {
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			mipi_csi2_in_imx678: endpoint@1 {
+				reg = <1>;
+				remote-endpoint = <&dphy0_out_imx678>;
+				data-lanes = <1 2 3 4>;
+			};
+		};
+
+		port@1 {
+			reg = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			mipi_csi2_out_imx678: endpoint@0 {
+				reg = <0>;
+				remote-endpoint = <&cif_mipi_in_imx678>;
+				data-lanes = <1 2 3 4>;
+			};
+		};
+	};
+};
+
+&rkcif_mipi_lvds {
+	status = "okay";
+	multicam-gate-supply = <&multicam_gate>;	/* lien fw_devlink seulement */
+
+	port {
+		cif_mipi_in_imx678: endpoint {
+			remote-endpoint = <&mipi_csi2_out_imx678>;
+			data-lanes = <1 2 3 4>;
+		};
+	};
+};
+
+&rkcif {
+	status = "okay";
+};
+
+&rkcif_mmu {
+	status = "okay";
+};
