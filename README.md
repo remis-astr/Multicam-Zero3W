@@ -80,8 +80,7 @@ automatique), téléchargement par morceaux dans la galerie. Encodeur vidéo mat
 compilé par `zero3w/build-mpp.sh` (MPP 1.0.10 ; le dépôt GitHub n'a plus les
 sources des décodeurs H.265/VP9/AV1, coupés). Rendus Halide (`app/opt/minicam/native`, compilés sur la carte
 par `install.sh`, ~2 min). **Pas repris** : tout ce qui passe par le NPU
-de l'A733 (modèles `.nb` à reconvertir en `.rknn`), encodeur vidéo
-ClearHDR (IMX585).
+de l'A733 (modèles `.nb` à reconvertir en `.rknn`), ClearHDR (IMX585).
 
 ## Réseau
 
