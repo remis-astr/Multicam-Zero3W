@@ -1682,10 +1682,13 @@ static int imx662_get_mbus_config(struct v4l2_subdev *sd, unsigned int pad,
 {
 	struct imx662 *s = to_imx662(sd);
 
+	(void)s;
 	return mc_mbus_config(config, s->lane_count);
 }
 
 MC_SELECTION_WRAPPER(imx662_get_selection)
+MC_PAD0_WRAPPER(imx662_get_pad_format)
+MC_PAD0_WRAPPER(imx662_set_pad_format)
 
 static const struct v4l2_subdev_video_ops imx662_video_ops = {
 	.g_frame_interval = mc_g_frame_interval,
@@ -1695,8 +1698,8 @@ static const struct v4l2_subdev_video_ops imx662_video_ops = {
 static const struct v4l2_subdev_pad_ops imx662_pad_ops = {
 	.get_mbus_config = imx662_get_mbus_config,
 	.enum_mbus_code = imx662_enum_mbus_code,
-	.get_fmt = imx662_get_pad_format,
-	.set_fmt = imx662_set_pad_format,
+	.get_fmt = imx662_get_pad_format_mc,
+	.set_fmt = imx662_set_pad_format_mc,
 	.get_selection = imx662_get_selection_mc,
 	.enum_frame_size = imx662_enum_frame_size,
 };

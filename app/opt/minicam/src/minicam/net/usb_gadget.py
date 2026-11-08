@@ -21,6 +21,21 @@ def _write(path: Path, value: str) -> None:
     path.write_text(value)
 
 
+def _mac(tag: str) -> str:
+    """Adresse MAC stable (dérivée de /etc/machine-id), administrée
+    localement. Sans elle le noyau en tire une au hasard à chaque démarrage :
+    le PC voit une nouvelle carte réseau, et le serveur DHCP de networkd
+    (une seule adresse, l'hôte en .1) la garde réservée pour l'ancienne MAC
+    (baux conservés d'un démarrage à l'autre) : plus d'adresse pour l'hôte."""
+    import hashlib
+    try:
+        seed = Path("/etc/machine-id").read_text().strip()
+    except OSError:
+        seed = "minicam"
+    h = hashlib.sha256(f"{seed}-{tag}".encode()).digest()
+    return ":".join(f"{b:02x}" for b in (0x02 | (h[0] & 0xFC), *h[1:6]))
+
+
 def setup_gadget() -> None:
     if GADGET_DIR.exists():
         log.info("Gadget déjà configuré")
@@ -41,6 +56,8 @@ def setup_gadget() -> None:
     # c.1 : RNDIS (Windows / Android) — premier config, pris en priorité par ces hôtes
     rndis = GADGET_DIR / "functions/rndis.usb0"
     rndis.mkdir(parents=True, exist_ok=True)
+    _write(rndis / "dev_addr", _mac("rndis-dev"))
+    _write(rndis / "host_addr", _mac("rndis-host"))
 
     c1 = GADGET_DIR / "configs/c.1"
     c1.mkdir(parents=True, exist_ok=True)
@@ -52,6 +69,8 @@ def setup_gadget() -> None:
     # c.2 : ECM (Linux / Mac) — préféré par Linux qui énumère toutes les configs
     ecm = GADGET_DIR / "functions/ecm.usb1"
     ecm.mkdir(parents=True, exist_ok=True)
+    _write(ecm / "dev_addr", _mac("ecm-dev"))
+    _write(ecm / "host_addr", _mac("ecm-host"))
 
     c2 = GADGET_DIR / "configs/c.2"
     c2.mkdir(parents=True, exist_ok=True)

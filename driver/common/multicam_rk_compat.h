@@ -13,12 +13,69 @@
 /* Bus formats / control bases of newer kernels (values from mainline / rpi) */
 #ifndef MEDIA_BUS_FMT_SENSOR_DATA
 #define MEDIA_BUS_FMT_SENSOR_DATA		0x7002
+/*
+ * The Rockchip csi2-dphy asks the sensor for the format of its own source
+ * pad number (1), which is the embedded-data pad on the Pi drivers: answer
+ * with the image pad (0) for every pad.
+ */
+#define MC_PAD0_WRAPPER(orig)						\
+static int orig##_mc(struct v4l2_subdev *sd,				\
+		     struct v4l2_subdev_state *st,			\
+		     struct v4l2_subdev_format *fmt)			\
+{									\
+	u32 pad = fmt->pad;						\
+	int ret;							\
+									\
+	fmt->pad = 0;							\
+	ret = orig(sd, st, fmt);					\
+	fmt->pad = pad;							\
+	return ret;							\
+}
+
 #endif
 #ifndef MEDIA_BUS_FMT_Y16_1X16
 #define MEDIA_BUS_FMT_Y16_1X16			0x202e
+/*
+ * The Rockchip csi2-dphy asks the sensor for the format of its own source
+ * pad number (1), which is the embedded-data pad on the Pi drivers: answer
+ * with the image pad (0) for every pad.
+ */
+#define MC_PAD0_WRAPPER(orig)						\
+static int orig##_mc(struct v4l2_subdev *sd,				\
+		     struct v4l2_subdev_state *st,			\
+		     struct v4l2_subdev_format *fmt)			\
+{									\
+	u32 pad = fmt->pad;						\
+	int ret;							\
+									\
+	fmt->pad = 0;							\
+	ret = orig(sd, st, fmt);					\
+	fmt->pad = pad;							\
+	return ret;							\
+}
+
 #endif
 #ifndef V4L2_CID_USER_ASPEED_BASE
 #define V4L2_CID_USER_ASPEED_BASE		(V4L2_CID_USER_BASE + 0x11a0)
+/*
+ * The Rockchip csi2-dphy asks the sensor for the format of its own source
+ * pad number (1), which is the embedded-data pad on the Pi drivers: answer
+ * with the image pad (0) for every pad.
+ */
+#define MC_PAD0_WRAPPER(orig)						\
+static int orig##_mc(struct v4l2_subdev *sd,				\
+		     struct v4l2_subdev_state *st,			\
+		     struct v4l2_subdev_format *fmt)			\
+{									\
+	u32 pad = fmt->pad;						\
+	int ret;							\
+									\
+	fmt->pad = 0;							\
+	ret = orig(sd, st, fmt);					\
+	fmt->pad = pad;							\
+	return ret;							\
+}
+
 #endif
 /* 6.12 pm_runtime_get_if_active(dev) = 6.1 (dev, ign_usage_count true) */
 #define pm_runtime_get_if_active(dev, ...) pm_runtime_get_if_active(dev, true)
@@ -96,6 +153,25 @@ static int orig##_mc(struct v4l2_subdev *sd,				\
 		return 0;						\
 	}								\
 	return orig(sd, st, sel);					\
+}
+
+/*
+ * The Rockchip csi2-dphy asks the sensor for the format of its own source
+ * pad number (1), which is the embedded-data pad on the Pi drivers: answer
+ * with the image pad (0) for every pad.
+ */
+#define MC_PAD0_WRAPPER(orig)						\
+static int orig##_mc(struct v4l2_subdev *sd,				\
+		     struct v4l2_subdev_state *st,			\
+		     struct v4l2_subdev_format *fmt)			\
+{									\
+	u32 pad = fmt->pad;						\
+	int ret;							\
+									\
+	fmt->pad = 0;							\
+	ret = orig(sd, st, fmt);					\
+	fmt->pad = pad;							\
+	return ret;							\
 }
 
 #endif

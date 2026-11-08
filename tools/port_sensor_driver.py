@@ -84,6 +84,8 @@ static int {name}_get_mbus_config(struct v4l2_subdev *sd, unsigned int pad,
 
 MC_SELECTION_WRAPPER({name}_get_selection)
 """
+if "METADATA_PAD" in s:
+    extra += f"MC_PAD0_WRAPPER({name}_get_pad_format)\nMC_PAD0_WRAPPER({name}_set_pad_format)\n"
 i = s.index(f"static const struct v4l2_subdev_video_ops {name}_video_ops")
 s = s[:i] + extra + "\n" + s[i:]
 sub(rf"(static const struct v4l2_subdev_video_ops {name}_video_ops = \{{\n)",
@@ -94,12 +96,21 @@ if init_fn:
 sub(rf"(static const struct v4l2_subdev_pad_ops {name}_pad_ops = \{{\n)",
     r"\1" + pad_extra.replace("\\", "\\\\"))
 sub(rf"(\.get_selection\s*=\s*){name}_get_selection,", rf"\1{name}_get_selection_mc,")
+if "METADATA_PAD" in s:
+    sub(rf"(\.get_fmt\s*=\s*){name}_get_pad_format,", rf"\1{name}_get_pad_format_mc,")
+    sub(rf"(\.set_fmt\s*=\s*){name}_set_pad_format,", rf"\1{name}_set_pad_format_mc,")
 
 # i2c driver
 sub(rf"\.probe(\s*)=(\s*){name}_probe,", rf".probe_new\1=\2{name}_probe,")
 sub(rf'(static struct i2c_driver {name}_i2c_driver = \{{.*?\.name\s*=\s*)"{name}"',
     rf'\1"{name}_rk"', flags=re.S)
 
+# vendor kernel ships imx378.ko for "sony,imx378": leave it that compatible
+if name == "imx477":
+    sub(r'\t\{ \.compatible = "sony,imx378", \.data = &imx378_compatible \},\n',
+        '\t/* "sony,imx378" left to the vendor imx378 module */\n')
+    sub(r"static const struct imx477_compatible_data imx378_compatible = \{",
+        "static const struct imx477_compatible_data imx378_compatible __maybe_unused = {")
 (out / f"{name}_rk_main.c").write_text(s)
 (out / "Makefile").write_text(f"""obj-m := {name}_rk.o
 {name}_rk-y := {name}_rk_main.o v4l2-cci.o

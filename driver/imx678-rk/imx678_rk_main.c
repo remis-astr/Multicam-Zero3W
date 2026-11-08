@@ -1996,10 +1996,13 @@ static int imx678_get_mbus_config(struct v4l2_subdev *sd, unsigned int pad,
 {
 	struct imx678 *s = to_imx678(sd);
 
+	(void)s;
 	return mc_mbus_config(config, s->lane_count);
 }
 
 MC_SELECTION_WRAPPER(imx678_get_selection)
+MC_PAD0_WRAPPER(imx678_get_pad_format)
+MC_PAD0_WRAPPER(imx678_set_pad_format)
 
 static const struct v4l2_subdev_video_ops imx678_video_ops = {
 	.g_frame_interval = mc_g_frame_interval,
@@ -2009,8 +2012,8 @@ static const struct v4l2_subdev_video_ops imx678_video_ops = {
 static const struct v4l2_subdev_pad_ops imx678_pad_ops = {
 	.get_mbus_config = imx678_get_mbus_config,
 	.enum_mbus_code = imx678_enum_mbus_code,
-	.get_fmt = imx678_get_pad_format,
-	.set_fmt = imx678_set_pad_format,
+	.get_fmt = imx678_get_pad_format_mc,
+	.set_fmt = imx678_set_pad_format_mc,
 	.get_selection = imx678_get_selection_mc,
 	.enum_frame_size = imx678_enum_frame_size,
 };

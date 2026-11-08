@@ -2146,6 +2146,7 @@ static int imx585_get_mbus_config(struct v4l2_subdev *sd, unsigned int pad,
 {
 	struct imx585 *s = to_imx585(sd);
 
+	(void)s;
 	return mc_mbus_config(config, s->lane_count);
 }
 
