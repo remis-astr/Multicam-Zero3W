@@ -68,9 +68,12 @@ matériel, ClearHDR (IMX585).
 ## Réseau
 
 - Wi-Fi client (Livebox) : netplan, `/etc/netplan/20-wifi-multicam.yaml`.
-- Liaison USB Ethernet : gadget RNDIS + ECM sur le port **OTG**
-  (`minicam-net-usb.service`), networkd : carte 192.168.7.3, hôte 192.168.7.1
-  par DHCP. Pas encore vue côté PC : le câble était sans doute sur le port USB 3.
+- Liaison USB Ethernet : gadget RNDIS + ECM sur le port **OTG**, qui est
+  aussi la prise d'alimentation (`minicam-net-usb.service`), networkd :
+  carte 192.168.7.3, hôte 192.168.7.1 par DHCP. 30 Mo/s en HTTP. Il faut un
+  câble de données vers le PC : sur un chargeur, la carte voit « DCP » et
+  aucune donnée ne passe. Même IP que le Pi : clé SSH différente dans
+  `known_hosts`.
 - Point d'accès `MULTICAM` (mot de passe `multicam`, comme sur le Pi) :
   `minicam-ap.service`, interface `ap0` à côté du client `wlan0` (la puce
   AIC8800 accepte un client et un AP sur deux canaux), 192.168.4.1, DHCP
@@ -78,6 +81,9 @@ matériel, ClearHDR (IMX585).
   sur le Pi : en 2,4 GHz l'émission parasite la nappe caméra (123 erreurs
   CRC MIPI CSI en 30 s, image dégradée, contre 0 en 5 GHz et une vingtaine
   sans AP). Un téléphone uniquement 2,4 GHz ne le verra donc pas.
+  Le partage du temps radio entre les deux canaux divise par deux le débit
+  du client Livebox (HTTP 33 → 16 Mo/s) ; une box sur un canal 36-48
+  permettrait de mettre l'AP sur le même canal.
 
 ## Pièges
 
