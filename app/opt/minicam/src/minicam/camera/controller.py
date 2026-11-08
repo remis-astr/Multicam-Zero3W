@@ -74,8 +74,9 @@ def _asinh_k(ped: float, level: float) -> float:
 V4L2_CID_PIXEL_RATE = 0x009F0902
 _PIXEL_RATE = 148.5e6
 # Pose la plus longue d'une image : VMAX - marge (lignes). IMX290/327 : SHS
-# >= 1, 2 lignes ; IMX477 : IMX477_EXPOSURE_OFFSET du driver, 22 lignes.
-_EXPOSURE_MARGINS = {"imx477": 22}
+# >= 1, 2 lignes ; IMX477 : IMX477_EXPOSURE_OFFSET du driver, 22 lignes ;
+# Starvis 2 (IMX585/678/662) : SHR = VMAX - pose, SHR >= 8.
+_EXPOSURE_MARGINS = {"imx477": 22, "imx585": 8, "imx678": 8, "imx662": 8}
 _EXPOSURE_MARGIN = 2
 # Loi du registre de gain analogique. Famille IMX290 et Starvis 2 : pas de
 # 0,3 dB. IMX477 : gain = 1024 / (1024 - code), code 0..978 (x22,3).

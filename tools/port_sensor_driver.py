@@ -105,6 +105,11 @@ sub(rf"\.probe(\s*)=(\s*){name}_probe,", rf".probe_new\1=\2{name}_probe,")
 sub(rf'(static struct i2c_driver {name}_i2c_driver = \{{.*?\.name\s*=\s*)"{name}"',
     rf'\1"{name}_rk"', flags=re.S)
 
+# Starvis 2 drivers log every control write (exposure, gain...) with
+# dev_info: the kernel log fills up at each pose change. Debug level instead.
+if name in ("imx585", "imx662", "imx678"):
+    s = s.replace("dev_info(", "dev_dbg(")
+
 # vendor kernel ships imx378.ko for "sony,imx378": leave it that compatible
 if name == "imx477":
     sub(r'\t\{ \.compatible = "sony,imx378", \.data = &imx378_compatible \},\n',

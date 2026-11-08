@@ -831,10 +831,10 @@ static void imx662_update_hmax(struct imx662 *imx662)
 	const u32 lane_scale = (imx662->lane_count == 2) ? 2 : 1;
 	const u32 factor     = base_4lane * lane_scale;
 
-	dev_info(&client->dev, "Upadte minimum HMAX\n");
-	dev_info(&client->dev, "\tbase_4lane: %d\n", base_4lane);
-	dev_info(&client->dev, "\tlane_scale: %d\n", lane_scale);
-	dev_info(&client->dev, "\tfactor: %d\n", factor);
+	dev_dbg(&client->dev, "Upadte minimum HMAX\n");
+	dev_dbg(&client->dev, "\tbase_4lane: %d\n", base_4lane);
+	dev_dbg(&client->dev, "\tlane_scale: %d\n", lane_scale);
+	dev_dbg(&client->dev, "\tfactor: %d\n", factor);
 
 	for (unsigned int i = 0; i < ARRAY_SIZE(supported_modes); ++i) {
 		u32 h = factor / supported_modes[i].hmax_div;
@@ -858,7 +858,7 @@ static void imx662_set_framing_limits(struct imx662 *imx662)
 
 	imx662_update_hmax(imx662);
 
-	dev_info(&client->dev, "mode: %d x %d\n", mode->width, mode->height);
+	dev_dbg(&client->dev, "mode: %d x %d\n", mode->width, mode->height);
 
 	imx662->VMAX = mode->default_VMAX;
 	imx662->HMAX = mode->default_HMAX;
@@ -888,8 +888,8 @@ static void imx662_set_framing_limits(struct imx662 *imx662)
 	__v4l2_ctrl_modify_range(imx662->exposure, IMX662_EXPOSURE_MIN,
 			 imx662->VMAX - IMX662_SHR_MIN_CLEARHDR, 1,
 				IMX662_EXPOSURE_DEFAULT);
-	dev_info(&client->dev, "default vmax: %lld x hmax: %d\n", mode->min_VMAX, mode->min_HMAX);
-	dev_info(&client->dev, "Setting default HBLANK : %llu, VBLANK : %llu PixelRate: %lld\n",
+	dev_dbg(&client->dev, "default vmax: %lld x hmax: %d\n", mode->min_VMAX, mode->min_HMAX);
+	dev_dbg(&client->dev, "Setting default HBLANK : %llu, VBLANK : %llu PixelRate: %lld\n",
 		 default_hblank, mode->default_VMAX - mode->height, pixel_rate);
 
 }
@@ -988,9 +988,9 @@ static int imx662_set_ctrl(struct v4l2_ctrl *ctrl)
 			u32 shr;
 
 			shr = (imx662->VMAX - ctrl->val)  & ~1u; //Always a multiple of 2
-			dev_info(&client->dev, "V4L2_CID_EXPOSURE : %d\n", ctrl->val);
-			dev_info(&client->dev, "\tVMAX:%d, HMAX:%d\n", imx662->VMAX, imx662->HMAX);
-			dev_info(&client->dev, "\tSHR:%d\n", shr);
+			dev_dbg(&client->dev, "V4L2_CID_EXPOSURE : %d\n", ctrl->val);
+			dev_dbg(&client->dev, "\tVMAX:%d, HMAX:%d\n", imx662->VMAX, imx662->HMAX);
+			dev_dbg(&client->dev, "\tSHR:%d\n", shr);
 
 			ret = imx662_write_reg_3byte(imx662, IMX662_REG_SHR, shr);
 			if (ret)
@@ -1012,14 +1012,14 @@ static int imx662_set_ctrl(struct v4l2_ctrl *ctrl)
 			dev_err_ratelimited(&client->dev,
 					    "Failed to write reg 0x%4.4x. error = %d\n",
 					    IMX662_REG_FDG_SEL0, ret);
-		dev_info(&client->dev, "V4L2_CID_HCG_ENABLE: %d\n", ctrl->val);
+		dev_dbg(&client->dev, "V4L2_CID_HCG_ENABLE: %d\n", ctrl->val);
 		break;
 		}
 	case V4L2_CID_ANALOGUE_GAIN:
 		{
 		u32 gain = ctrl->val;
 
-		dev_info(&client->dev, "analogue gain = %u (%s)\n",
+		dev_dbg(&client->dev, "analogue gain = %u (%s)\n",
 			 gain, imx662->hcg ? "HCG" : "LCG");
 
 		ret = imx662_write_reg_2byte(imx662, IMX662_REG_ANALOG_GAIN, gain);
@@ -1047,9 +1047,9 @@ static int imx662_set_ctrl(struct v4l2_ctrl *ctrl)
 						 imx662->VMAX - minSHR, 1,
 						 current_exposure);
 
-			dev_info(&client->dev, "V4L2_CID_VBLANK : %d\n", ctrl->val);
-			dev_info(&client->dev, "\tVMAX:%d, HMAX:%d\n", imx662->VMAX, imx662->HMAX);
-			dev_info(&client->dev, "Update exposure limits: max:%d, min:%d, current:%d\n",
+			dev_dbg(&client->dev, "V4L2_CID_VBLANK : %d\n", ctrl->val);
+			dev_dbg(&client->dev, "\tVMAX:%d, HMAX:%d\n", imx662->VMAX, imx662->HMAX);
+			dev_dbg(&client->dev, "Update exposure limits: max:%d, min:%d, current:%d\n",
 				 imx662->VMAX - minSHR,
 				 IMX662_EXPOSURE_MIN, current_exposure);
 
@@ -1072,8 +1072,8 @@ static int imx662_set_ctrl(struct v4l2_ctrl *ctrl)
 			do_div(hmax, pixel_rate);
 			imx662->HMAX = hmax;
 
-			dev_info(&client->dev, "V4L2_CID_HBLANK : %d\n", ctrl->val);
-			dev_info(&client->dev, "\tHMAX : %d\n", imx662->HMAX);
+			dev_dbg(&client->dev, "V4L2_CID_HBLANK : %d\n", ctrl->val);
+			dev_dbg(&client->dev, "\tHMAX : %d\n", imx662->HMAX);
 
 			ret = imx662_write_reg_2byte(imx662, IMX662_REG_HMAX, hmax);
 			if (ret)
@@ -1083,7 +1083,7 @@ static int imx662_set_ctrl(struct v4l2_ctrl *ctrl)
 		break;
 		}
 	case V4L2_CID_HFLIP:
-		dev_info(&client->dev, "V4L2_CID_HFLIP : %d\n", ctrl->val);
+		dev_dbg(&client->dev, "V4L2_CID_HFLIP : %d\n", ctrl->val);
 		ret = imx662_write_reg_1byte(imx662, IMX662_FLIP_WINMODEH, ctrl->val);
 		if (ret)
 			dev_err_ratelimited(&client->dev,
@@ -1091,7 +1091,7 @@ static int imx662_set_ctrl(struct v4l2_ctrl *ctrl)
 					    IMX662_FLIP_WINMODEH, ret);
 		break;
 	case V4L2_CID_VFLIP:
-		dev_info(&client->dev, "V4L2_CID_VFLIP : %d\n", ctrl->val);
+		dev_dbg(&client->dev, "V4L2_CID_VFLIP : %d\n", ctrl->val);
 		ret = imx662_write_reg_1byte(imx662, IMX662_FLIP_WINMODEV, ctrl->val);
 		if (ret)
 			dev_err_ratelimited(&client->dev,
@@ -1102,7 +1102,7 @@ static int imx662_set_ctrl(struct v4l2_ctrl *ctrl)
 		{
 		u16 blacklevel = ctrl->val;
 
-		dev_info(&client->dev, "V4L2_CID_BRIGHTNESS : %d\n", ctrl->val);
+		dev_dbg(&client->dev, "V4L2_CID_BRIGHTNESS : %d\n", ctrl->val);
 
 		if (blacklevel > 4095)
 			blacklevel = 4095;
@@ -1119,7 +1119,7 @@ static int imx662_set_ctrl(struct v4l2_ctrl *ctrl)
 			ret = imx662_write_window(imx662, true);
 		break;
 	default:
-		dev_info(&client->dev,
+		dev_dbg(&client->dev,
 			 "ctrl(id:0x%x,val:0x%x) is not handled\n",
 			 ctrl->id, ctrl->val);
 		break;
@@ -1388,26 +1388,26 @@ static int imx662_start_streaming(struct imx662 *imx662)
 			imx662_write_reg_1byte(imx662, IMX662_LANEMODE, 0x03);
 
 		if (imx662->sync_mode == 1) { //External Sync Leader Mode
-			dev_info(&client->dev, "External Sync Leader Mode, enable XVS input\n");
+			dev_dbg(&client->dev, "External Sync Leader Mode, enable XVS input\n");
 			imx662_write_reg_1byte(imx662, IMX662_REG_EXTMODE, 0x01);
 			// Enable XHS output, but XVS is input
 			imx662_write_reg_1byte(imx662, IMX662_REG_XXS_DRV, 0x03);
 			// Disable XVS OUT
 			imx662_write_reg_1byte(imx662, IMX662_REG_XXS_OUTSEL, 0x08);
 		} else if (imx662->sync_mode == 0) { //Internal Sync Leader Mode
-			dev_info(&client->dev, "Internal Sync Leader Mode, enable output\n");
+			dev_dbg(&client->dev, "Internal Sync Leader Mode, enable output\n");
 			imx662_write_reg_1byte(imx662, IMX662_REG_EXTMODE, 0x00);
 			// Enable XHS and XVS output
 			imx662_write_reg_1byte(imx662, IMX662_REG_XXS_DRV, 0x00);
 			imx662_write_reg_1byte(imx662, IMX662_REG_XXS_OUTSEL, 0x0A);
 		} else {
-			dev_info(&client->dev, "Follower Mode, enable XVS/XHS input\n");
+			dev_dbg(&client->dev, "Follower Mode, enable XVS/XHS input\n");
 			//For follower mode, switch both of them to input
 			imx662_write_reg_1byte(imx662, IMX662_REG_XXS_DRV, 0x0F);
 			imx662_write_reg_1byte(imx662, IMX662_REG_XXS_OUTSEL, 0x00);
 		}
 		imx662->common_regs_written = true;
-		dev_info(&client->dev, "common_regs_written\n");
+		dev_dbg(&client->dev, "common_regs_written\n");
 	}
 
 	/* Apply default values of current mode */
@@ -1436,14 +1436,14 @@ static int imx662_start_streaming(struct imx662 *imx662)
 	}
 
 	if (imx662->sync_mode <= 1) {
-		dev_info(&client->dev, "imx662 Leader mode enabled\n");
+		dev_dbg(&client->dev, "imx662 Leader mode enabled\n");
 		imx662_write_reg_1byte(imx662, IMX662_REG_XMSTA, 0x00);
 	}
 
 	/* Set stream on register */
 	ret = imx662_write_reg_1byte(imx662, IMX662_REG_MODE_SELECT, IMX662_MODE_STREAMING);
 
-	dev_info(&client->dev, "Start Streaming\n");
+	dev_dbg(&client->dev, "Start Streaming\n");
 	usleep_range(IMX662_STREAM_DELAY_US, IMX662_STREAM_DELAY_US + IMX662_STREAM_DELAY_RANGE_US);
 	return ret;
 }
@@ -1454,7 +1454,7 @@ static void imx662_stop_streaming(struct imx662 *imx662)
 	struct i2c_client *client = v4l2_get_subdevdata(&imx662->sd);
 	int ret;
 
-	dev_info(&client->dev, "Stop Streaming\n");
+	dev_dbg(&client->dev, "Stop Streaming\n");
 
 	/* set stream off register */
 	ret = imx662_write_reg_1byte(imx662, IMX662_REG_MODE_SELECT, IMX662_MODE_STANDBY);
@@ -1624,7 +1624,7 @@ static int imx662_check_module_exists(struct imx662 *imx662)
 		return ret;
 	}
 
-	dev_info(&client->dev, "Reg read success, Device found\n");
+	dev_dbg(&client->dev, "Reg read success, Device found\n");
 
 	return 0;
 }
@@ -1843,7 +1843,7 @@ static int imx662_check_hwcfg(struct device *dev, struct imx662 *imx662)
 		goto error_out;
 	}
 	imx662->lane_count = ep_cfg.bus.mipi_csi2.num_data_lanes;
-	dev_info(dev, "Data lanes: %d\n", imx662->lane_count);
+	dev_dbg(dev, "Data lanes: %d\n", imx662->lane_count);
 
 	/* Check the link frequency set in device tree */
 	if (!ep_cfg.nr_of_link_frequencies) {
@@ -1865,7 +1865,7 @@ static int imx662_check_hwcfg(struct device *dev, struct imx662 *imx662)
 			goto error_out;
 	}
 
-	dev_info(dev, "Link Speed: %lld Mhz\n", ep_cfg.link_frequencies[0]);
+	dev_dbg(dev, "Link Speed: %lld Mhz\n", ep_cfg.link_frequencies[0]);
 
 	ret = 0;
 
@@ -1894,7 +1894,7 @@ static int imx662_probe(struct i2c_client *client)
 	if (!match)
 		return -ENODEV;
 
-	dev_info(dev, "Reading dtoverlay config:\n");
+	dev_dbg(dev, "Reading dtoverlay config:\n");
 
 	imx662->sync_mode = 0;
 	ret = of_property_read_u32(dev->of_node, "sync-mode", &sync_mode);
@@ -1909,7 +1909,7 @@ static int imx662_probe(struct i2c_client *client)
 				ERR_PTR(ret));
 		return ret;
 	}
-	dev_info(dev, "Sync Mode: %s\n", sync_mode_menu[imx662->sync_mode]);
+	dev_dbg(dev, "Sync Mode: %s\n", sync_mode_menu[imx662->sync_mode]);
 
 	/* Check the hardware configuration in device tree */
 	if (imx662_check_hwcfg(dev, imx662))
@@ -1937,7 +1937,7 @@ static int imx662_probe(struct i2c_client *client)
 		return -EINVAL;
 	}
 
-	dev_info(dev, "XCLK %u Hz → INCK_SEL 0x%02x\n",
+	dev_dbg(dev, "XCLK %u Hz → INCK_SEL 0x%02x\n",
 		 imx662->xclk_freq, imx662->inck_sel_val);
 
 	ret = imx662_get_regulators(imx662);
